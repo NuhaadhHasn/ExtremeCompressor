@@ -12,10 +12,11 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
+from PySide6.QtCore import QEvent, QSize, Qt, Signal
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QFileDialog, QFrame,
                                QGridLayout, QGroupBox, QHBoxLayout, QLabel,
-                               QLineEdit, QPushButton, QSpinBox, QToolButton,
-                               QVBoxLayout, QWidget)
+                               QLineEdit, QPushButton, QScrollArea, QSpinBox,
+                               QToolButton, QVBoxLayout, QWidget)
 
 from excmp.planner import Profile
 
@@ -55,8 +56,64 @@ PRESETS: list[tuple[Profile, str, str, str, tuple[str, ...]]] = [
 ]
 
 
+class _FitScrollArea(QScrollArea):
+    """A scroll area that asks for exactly its content.
+
+    QScrollArea's own size hint is capped at 24 text lines and its minimum is
+    a few dozen pixels, neither of which is what a panel wants: this one wants
+    to be as tall as what is in it, and may be squeezed down to ``FLOOR`` (two
+    rows and a heading) before it stops giving way. It never scrolls sideways;
+    its minimum width is its content's.
+    """
+
+    FLOOR = 120
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self._sized = False
+        self.setWidgetResizable(True)
+        self.setFrameShape(QFrame.Shape.NoFrame)
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+
+    def sizeHint(self) -> QSize:                # noqa: N802 - Qt naming
+        inner = self.widget()
+        if inner is None:
+            return super().sizeHint()
+        hint = inner.sizeHint()
+        # Wrapped notes make the content's height depend on its width, and a
+        # plain size hint guesses that width. Once this area has a real one,
+        # ask for the height the content needs at it.
+        if self._sized and inner.hasHeightForWidth():
+            hint.setHeight(inner.heightForWidth(self.viewport().width()))
+        return hint
+
+    def resizeEvent(self, event) -> None:       # noqa: N802 - Qt naming
+        super().resizeEvent(event)
+        if not self._sized or event.size().width() != event.oldSize().width():
+            self._sized = True
+            self.updateGeometry()
+
+    def eventFilter(self, watched, event) -> bool:      # noqa: N802 - Qt naming
+        # The content changed size (a note appeared): QScrollArea adjusts its
+        # scroll bars for that, but this area's own hint has changed too.
+        if watched is self.widget() and event.type() == QEvent.Type.LayoutRequest:
+            self.updateGeometry()
+        return super().eventFilter(watched, event)
+
+    def minimumSizeHint(self) -> QSize:         # noqa: N802 - Qt naming
+        inner = self.widget()
+        if inner is None:
+            return super().minimumSizeHint()
+        return QSize(inner.minimumSizeHint().width(),
+                     min(self.FLOOR, inner.sizeHint().height()))
+
+
 class AdvancedPanel(QFrame):
     """Progressive disclosure: everything here has a sane default."""
+
+    #: True just before the panel is shown, False just after it is hidden. The
+    #: window uses it to let the page above give way while the panel is open.
+    shownChanged = Signal(bool)
 
     def __init__(self, default_temp: Path, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -216,11 +273,11 @@ class AdvancedPanel(QFrame):
         # Four labelled sections in two columns. The panel used to be one
         # flat list of twelve rows: nothing said which rows went together, and
         # it stood 506 px tall, which made a 721 px window 940 px tall when it
-        # opened. It is 324 px now (349 with both notes showing) and the same
-        # window becomes 758. That is still 30 px more than a 1366x768 screen
-        # has; the rest of the window's minimum comes from the tab pages. The
-        # controls are the same objects under the same attribute and
-        # accessible names; only where they sit changed.
+        # opened. It is 326 px now (351 with both notes showing), and the
+        # window no longer grows for it at all: see the scroll area below and
+        # MainWindow._make_room_for_advanced. The controls are the same
+        # objects under the same attribute and accessible names; only where
+        # they sit changed.
         #
         # The two notes are hidden while empty. Each used to hold a blank row
         # open in the list.
@@ -258,7 +315,20 @@ class AdvancedPanel(QFrame):
         protect.addWidget(self.protect_note, protect.rowCount(), 1, 1, 2)
         self._field(protect, self.tr("Recovery"), self.recovery)
 
-        columns = QHBoxLayout(self)
+        # The groups sit in a scroll area whose size hint is its content, so
+        # with room the whole panel shows and nothing scrolls. Without room (a
+        # 1366x768 screen at 125% or 150% scaling) the panel gets shorter and
+        # scrolls, where it used to push the window off the screen.
+        body = QWidget(self)
+        body.setObjectName("Plain")
+        self.scroll = _FitScrollArea(self)
+        self.scroll.setWidget(body)
+        self.scroll.viewport().setObjectName("Plain")
+        frame = QVBoxLayout(self)
+        frame.setContentsMargins(1, 1, 1, 1)       # inside the card's own border
+        frame.addWidget(self.scroll)
+
+        columns = QHBoxLayout(body)
         columns.setContentsMargins(*CARD_MARGINS)
         columns.setSpacing(GUTTER + GAP_INTRA)
         titles = list(self.sections)
@@ -329,6 +399,20 @@ class AdvancedPanel(QFrame):
                     default=0)
         for grid in self._grids:
             grid.setColumnMinimumWidth(0, width)
+
+    def setVisible(self, visible: bool) -> None:       # noqa: N802 - Qt naming
+        """Tell the window BEFORE the panel appears, and after it has gone.
+
+        The order is the point. Announced from showEvent, the window's layout
+        had already been activated with the panel in it and the page above at
+        its full minimum, which raised the window's minimum height and grew a
+        480 px window to 558 before the page could give way.
+        """
+        if visible:
+            self.shownChanged.emit(True)
+        super().setVisible(visible)
+        if not visible:
+            self.shownChanged.emit(False)
 
     def _show_ram(self) -> None:
         """Say what the current dictionary will cost before the job starts."""

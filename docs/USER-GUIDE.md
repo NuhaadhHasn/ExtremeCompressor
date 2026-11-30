@@ -236,7 +236,12 @@ The rules of thumb it follows:
   the app suggests the cheaper one and says why. (It does not do this when the estimate is only a ceiling,
   because Precomp may find more than the quick check can see.)
 
-The suggestion is only a suggestion. You can pick any row. If you picked a profile last time for the same
+The suggestion is only a suggestion. You can pick any row, and **your choice stays**: if you pick a row
+before the analysis has finished, add more files afterwards, or use **Compress again** on a past job, the app
+keeps that profile. It still marks the row it would suggest and says why. The suggestion is applied by itself
+only when you have not chosen. **Clear** forgets your choice together with the files.
+
+If you picked a profile last time for the same
 kind of data, the app selects that row for you and says so at the start of the same line: "Using Fast, which
 you picked last time for files that were mostly video." The reason for the row the app would suggest comes
 right after it. When you click a row yourself, the sentence about last time goes away. Before you add files
@@ -248,7 +253,7 @@ shows numbers for **your** files:
 | Column | Meaning |
 |---|---|
 | **Profile** | Name. The "ⓘ How measured" button here shows or hides a note: "Measured from samples of your files, not from a lookup table. The ranges are the honest answer — the exact ratio is only known once the data has been through the codec." |
-| **What runs** | The tools in order, for example "tar → Precomp → 7-Zip". It is in smaller grey text, because it matters less than the three numbers beside it. If a tool is missing, an orange note under it says what changes. In a narrow window the note can be cut short ("…"): hover over the row to read all of it. |
+| **What runs** | The tools in order, for example "tar → Precomp → 7-Zip". It is in smaller grey text, because it matters less than the three numbers beside it. If a tool is missing, an orange note under it says what changes. In a narrow window the note goes onto a second line; it is never cut. (The grey list of tools above it can end in "…" when there is no room.) Hovering over the row shows the note too. |
 | **Estimated size** | The expected size of the archive. Under it, a range (low - high). |
 | **Saved** | How much smaller than the original. |
 | **Estimated time** | How long the job should take on this machine. Under it, a range. |
@@ -303,7 +308,7 @@ The bar at the bottom never scrolls away.
 
 | Part | What it does |
 |---|---|
-| **→ C:\...\name.excmp** | The exact file that will be written. If that name is taken, the app adds " (2)" and shows it here. Before you add files it says "add files to choose a destination". |
+| **→ C:\...\name.excmp** | The exact file that will be written. If that name is taken, the app adds " (2)" and shows it here. A long path is shortened in the middle ("C:\Users\…\data\name.excmp") so that the drive and the file name stay readable; hover over it to see all of it. Before you add files it says "add files to choose a destination". |
 | **archive name** box + **.excmp** | Type a name for the archive. Leave empty to use the name of the first item. Only a plain name is allowed, with no folders in it. Otherwise "invalid name" appears in red and Compress is disabled. The extension label follows the Format box (.excmp, .7z or .zip). |
 | **Advanced** | Opens or closes the Advanced panel (below). |
 | **Test all four** / **Stop measuring** | See 4.4. |
@@ -326,6 +331,9 @@ default. Nothing in this panel is remembered after you close the app.
 The controls are in **four groups**, each with its own heading. Two groups are on the left and two on the
 right. The **Tab** key goes from the **Advanced** button into the panel, down the left side, then down the
 right side, and then on to the buttons of the bottom bar.
+
+Opening the panel does not make the window bigger. The page above it gives up room instead (it scrolls). If
+the window is too short for the whole panel, the panel gets its own scroll bar.
 
 **Speed and memory** (left)
 

@@ -28,7 +28,7 @@ choice. The sentence comes from ``gui.suggest.suggestion_line``.
 
 from __future__ import annotations
 
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import QSize, Qt, Signal
 from PySide6.QtWidgets import (QFrame, QHBoxLayout, QLabel, QPushButton,
                                QSizePolicy, QVBoxLayout, QWidget)
 
@@ -111,16 +111,60 @@ class _ElidingLabel(QLabel):
         super().paintEvent(event)
 
 
+class _WrappingNote(QLabel):
+    """A cell's second line that wraps instead of being cut.
+
+    For the missing-tool note ("zpaqfranz missing — runs as Extreme"): it says
+    what a profile will really do on this machine, and below a 1,300 px window
+    its column was too narrow for it, so it was cut to "zpaqfranz missing — …".
+
+    A plain word-wrapped QLabel cannot be used in a cell (see _ElidingLabel):
+    its *minimum* height is the height it would need at its narrowest, and the
+    scrolling page is sized by minimums. This one asks for a single line as
+    its hint and its minimum, and gives the layout its real height for the
+    width it is handed, so a row grows by a line only where the note really
+    wraps, and only while it does.
+    """
+
+    def __init__(self, text: str, parent: QWidget | None = None) -> None:
+        super().__init__(text, parent)
+        self._full = text           # same attribute the eliding labels expose
+        self.setWordWrap(True)
+        self.setTextFormat(Qt.TextFormat.PlainText)
+        self.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
+        self.setToolTip(text)
+
+    def _one_line(self) -> int:
+        return self.fontMetrics().lineSpacing()
+
+    def sizeHint(self) -> QSize:            # noqa: N802 - Qt naming
+        return QSize(self.fontMetrics().horizontalAdvance(self._full) + 2,
+                     self._one_line())
+
+    def minimumSizeHint(self) -> QSize:     # noqa: N802 - Qt naming
+        return QSize(0, self._one_line())
+
+    def hasHeightForWidth(self) -> bool:    # noqa: N802 - Qt naming
+        return True
+
+    def heightForWidth(self, width: int) -> int:    # noqa: N802 - Qt naming
+        flags = int(Qt.TextFlag.TextWordWrap) | int(Qt.AlignmentFlag.AlignLeft)
+        box = self.fontMetrics().boundingRect(0, 0, max(1, width), 10_000,
+                                              flags, self._full)
+        return max(self._one_line(), box.height())
+
+
 def _cell(text: str, sub: str = "", parent: QWidget | None = None,
           bold: bool = False, tone: str = "", quiet: bool = False,
-          sub_tone: str = "") -> QWidget:
+          sub_tone: str = "", wrap_sub: bool = False) -> QWidget:
     """A two-line cell: the value, and underneath it the range or the caveat.
 
     ``quiet`` paints the value in the muted secondary style (the "What runs"
     column: worth having, not worth the same ink as the size and the time).
     ``sub_tone`` tones the second line on its own, so a warning can sit under
-    a quiet value. The two labels are left on the holder as ``main_label`` and
-    ``sub_label`` (None without a second line).
+    a quiet value, and ``wrap_sub`` lets that line wrap instead of being cut
+    (the missing-tool note). The two labels are left on the holder as
+    ``main_label`` and ``sub_label`` (None without a second line).
     """
     holder = QWidget(parent)
     holder.setObjectName("Plain")
@@ -142,7 +186,7 @@ def _cell(text: str, sub: str = "", parent: QWidget | None = None,
     holder.sub_label = None
 
     if sub:
-        note = _ElidingLabel(sub, holder)
+        note = (_WrappingNote if wrap_sub else _ElidingLabel)(sub, holder)
         note.setObjectName("CellSub")
         if sub_tone:
             note.setProperty("tone", sub_tone)
@@ -244,7 +288,7 @@ class ProfileRow(QFrame):
             # to be seen, so IT is the orange line - it used to be the other
             # way round, an orange chain over a grey note.
             chain_cell = _cell(row.chain, row.caveat, values, quiet=True,
-                               sub_tone="warn")
+                               sub_tone="warn", wrap_sub=True)
             cells = (
                 name_holder,
                 chain_cell,
@@ -257,7 +301,14 @@ class ProfileRow(QFrame):
                 _cell(row.ram_text or "—", row.ram_range, values),
             )
             for cell, (_header, stretch) in zip(cells, _COLUMNS):
-                line.addWidget(cell, stretch)
+                if cell in (name_holder, chain_cell):
+                    line.addWidget(cell, stretch)
+                else:
+                    # Centred at their own height: when the missing-tool note
+                    # wraps, the row is a line taller than these cells, and a
+                    # cell stretched to the row pulls its value and its range
+                    # apart. (Not the chain cell: it is the one that grows.)
+                    line.addWidget(cell, stretch, Qt.AlignmentFlag.AlignVCenter)
         else:
             # Placeholder mode (before analysis): no numbers exist, so the
             # blurb spans their columns on ONE line - four wrapped blurbs used
@@ -265,12 +316,13 @@ class ProfileRow(QFrame):
             line.addWidget(name_holder, _COLUMNS[0][1])
             # Not quiet here: before analysis the blurb is the only thing the
             # row says. Only the missing-tool note under it is toned.
-            chain_cell = _cell(row.chain, row.caveat, values, sub_tone="warn")
+            chain_cell = _cell(row.chain, row.caveat, values, sub_tone="warn",
+                               wrap_sub=True)
             line.addWidget(chain_cell, sum(stretch for _h, stretch in _COLUMNS[1:]))
         #: The "What runs" text (the blurb, before analysis) and the
         #: missing-tool note under it, or None when no tool is missing.
         self.chain_label: _ElidingLabel = chain_cell.main_label
-        self.caveat_label: _ElidingLabel | None = chain_cell.sub_label
+        self.caveat_label: _WrappingNote | None = chain_cell.sub_label
         stack.addWidget(values)
 
         # The warning goes on its own full-width line, never inside a column -

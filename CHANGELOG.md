@@ -22,13 +22,18 @@ it.
   what a screen reader hears as the table's description. The tooltip is kept.
 - **"What runs" is quieter.** The tools in order are now smaller grey text beside the size, the saving and the time. The
   missing-tool note under them is the orange line (before, the tool chain turned orange and the note itself stayed grey), and
-  the row's tooltip now includes it, because a narrow window can cut it short. At a 1,000 px window "tar → Precomp → zpaqfranz"
+  the row's tooltip now includes it. The note wraps onto a second line where its column is too narrow (below about 1,300 px);
+  it was cut to "zpaqfranz missing — …". At a 1,000 px window "tar → Precomp → zpaqfranz"
   now fits; it was cut to "zpaqfr…".
 - **The Advanced panel is grouped.** Twelve controls in one list are now four headed groups in two columns: Speed and memory,
   Where files go, Format and parts, Password and repair. No control was renamed. The two note lines take no room while they
-  are empty. The panel measured 506 px tall and now measures 324 (349 with both notes showing): opening it made a 721 px
-  window 940 px tall, and now makes it 758 (still 30 px more than a 1366x768 screen has). Tab goes from the Advanced button
-  into the open panel, in reading order, and out to the next button.
+  are empty. The panel measured 506 px tall and now measures 326 (351 with both notes showing). Tab goes from the Advanced
+  button into the open panel, in reading order, and out to the next button.
+- **Opening Advanced no longer makes the window taller.** It made a 721 px window 940 px tall, which on a 1366x768 screen
+  (728 px above the taskbar) put the Compress button off the screen. Now the page above the panel gives up the room, down to
+  160 px, and if that is still not enough (the same screen at 125% or 150% scaling) the panel scrolls. Measured: the window
+  stays 1180x684 and 1366x728 with the whole panel showing, and stays 910x472 with the panel scrolling. With Advanced open
+  the window's minimum height is 367 px.
 
 ### Fixed
 
@@ -36,6 +41,14 @@ it.
   the notice strip and then selected its own suggestion anyway, because the suggestion was applied afterwards. The remembered
   profile is now really selected, the line under the table says so (with the profile's and the file kind's proper names) and
   still gives the reason for the suggested row, and the app selecting its own suggestion no longer counts as you having chosen.
+- **A profile you chose was replaced by the suggestion.** "Compress again" selected the past job's profile and the analysis
+  then put the suggested one in its place (fast became extreme); the same happened to a row picked before the analysis
+  finished, or when more files were added afterwards. A chosen profile now stays. The suggested row is still marked and
+  explained, and is applied by itself only when nothing was chosen. Clear forgets the choice with the files.
+- **A long destination path set the window's minimum width.** The path label could not be narrower than its text, so a window
+  with files in it could not go below 952 to 1,001 px, and past 430 px the path was sliced ("...\manual.excm"). It is now
+  shortened in the middle, the full path is its tooltip and its accessible name, and the archive-name box keeps at least
+  120 px (it was squeezed to one letter). A populated window now goes down to 900 px.
 - **The "this job is about N hours" warning stayed up after a quicker profile was selected.** It now goes when the selected
   profile is no longer a long one. Any other notice in the strip is left alone.
 - **"Extreme (suggested)" was cut to "Extreme (suggeste" in a 900 px window.** The name column now has a floor of its longest

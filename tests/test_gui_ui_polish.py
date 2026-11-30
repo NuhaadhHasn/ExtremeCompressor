@@ -343,8 +343,8 @@ def test_quieter_does_not_mean_less_is_said(qtbot):
     spoken = insane.accessibleName()
     assert "tar → Precomp → 7-Zip" in spoken
     assert "zpaqfranz missing — runs as Extreme" in spoken
-    # A narrow window can cut the note short, so hovering has to give all of it - also on the
-    # suggested row, whose tooltip used to be the reason and nothing else.
+    # Hovering gives the note too - also on the suggested row, whose tooltip used to be the
+    # reason and nothing else.
     assert insane.toolTip() == "zpaqfranz missing — runs as Extreme"
     assert table.cards[Profile.EXTREME].toolTip() == (
         REASON + "\nPrecomp missing — runs as Normal")
@@ -529,7 +529,7 @@ def test_the_notes_cost_no_height_while_they_have_nothing_to_say(panel, qtbot):
 
 def test_the_grouped_panel_is_shorter_than_the_flat_list(panel, qtbot, reference_fonts):
     """The flat list measured 506 px at every width (2026-11-30, this machine), which made a
-    721 px window 940 px tall. Two columns of sections measure 324; they must not give that back."""
+    721 px window 940 px tall. Two columns of sections measure 326; they must not give that back."""
     for width in (860, 1260):
         panel.resize(width, panel.sizeHint().height())
         qtbot.wait(30)
@@ -543,3 +543,240 @@ def test_the_password_hint_is_not_clipped_at_the_narrow_width(panel, qtbot, refe
     box = panel.password
     needed = box.fontMetrics().horizontalAdvance(box.placeholderText())
     assert box.width() - 20 >= needed, (box.width(), needed)
+
+
+# ---------------------------------------------------------------------------
+# 4. what the first pass left: a chosen profile, the 1366x768 screen, the path, the note
+# ---------------------------------------------------------------------------
+
+def _analyse(window, qtbot, paths):
+    with qtbot.waitSignal(window.analysisFinished, timeout=60_000):
+        window.add_paths(paths)
+    return next(r.profile for r in window.compare_table._row_data if r.recommended)
+
+
+def _other_than(*profiles):
+    return next(p for p in (Profile.FAST, Profile.NORMAL, Profile.INSANE) if p not in profiles)
+
+
+def test_compress_again_keeps_the_profile_the_past_job_used(window, qtbot, tmp_path):
+    """It selected the past job's profile and the analysis then replaced it with the suggestion
+    (fast -> extreme, reproduced on 8a4abeb)."""
+    from types import SimpleNamespace
+
+    src = _text_folder(tmp_path)
+    suggested = _analyse(window, qtbot, [src])
+    window.clear_pending()
+    past = _other_than(suggested)
+
+    entry = SimpleNamespace(inputs=[str(src)], profile=past.value, split=None, encrypted=False)
+    with qtbot.waitSignal(window.analysisFinished, timeout=60_000):
+        window._compress_again(entry)
+    table = window.compare_table
+    assert table.current_profile() is past, "the analysis replaced the past job's profile"
+    assert table.cards[past].is_selected()
+    # the suggestion is still shown and explained, it is just not applied
+    assert table.cards[suggested].property("tone") == "accent"
+    assert _reason(table) in table.reason_line.text()
+    # and the card and the plan are for the profile that will run
+    assert window._summary == window._summary_for(past)
+
+
+def test_a_profile_picked_before_the_files_survives_the_analysis(window, qtbot, tmp_path):
+    src = _text_folder(tmp_path)
+    suggested = _analyse(window, qtbot, [src])
+    window.clear_pending()
+    mine = _other_than(suggested)
+
+    window.compare_table.cards[mine].clicked.emit(mine)        # picked on the empty page
+    assert _analyse(window, qtbot, [src]) is suggested
+    assert window.compare_table.current_profile() is mine
+    assert window._summary == window._summary_for(mine)
+
+
+def test_a_picked_profile_survives_adding_more_files(window, qtbot, tmp_path):
+    src = _text_folder(tmp_path)
+    suggested = _analyse(window, qtbot, [src])
+    mine = _other_than(suggested)
+    window.compare_table.cards[mine].clicked.emit(mine)
+
+    more = tmp_path / "more"
+    more.mkdir()
+    (more / "c.txt").write_text("another file. " * 3000)
+    again = _analyse(window, qtbot, [more])
+    assert window.compare_table.current_profile() is mine, (suggested, again)
+
+
+def test_with_nothing_chosen_the_suggestion_still_applies(window, qtbot, tmp_path):
+    src = _text_folder(tmp_path)
+    suggested = _analyse(window, qtbot, [src])
+    assert window.compare_table.current_profile() is suggested
+    # Clear forgets the choice with the files: the next drop is suggested afresh
+    mine = _other_than(suggested)
+    window.compare_table.cards[mine].clicked.emit(mine)
+    window.clear_pending()
+    assert _analyse(window, qtbot, [src]) is suggested
+    assert window.compare_table.current_profile() is suggested
+
+
+# -- the whole window on a 1366x768 screen (about 728 px after the taskbar) ---
+
+def _open_advanced_with_notes(window, qtbot):
+    window.banner.hide_banner()
+    window.advanced_toggle.setChecked(True)
+    panel = window.advanced_panel
+    panel.dict_size.setCurrentIndex(panel.dict_size.count() - 1)
+    panel.password.setText("hunter2")
+    qtbot.wait(150)
+    return panel
+
+
+def test_the_window_fits_1366x768_with_advanced_open(window, qtbot, reference_fonts):
+    """Opening Advanced made a 721 px window 940 px tall, then 758 after the grouping - still
+    more than the 728 px this screen has under the taskbar."""
+    from gui.mainwindow import initial_size
+
+    size = initial_size(1366, 728)
+    window.resize(*size)
+    window.show()
+    qtbot.waitExposed(window)
+    panel = _open_advanced_with_notes(window, qtbot)
+
+    assert window.minimumSizeHint().height() <= 700, window.minimumSizeHint().height()
+    assert (window.width(), window.height()) == size, "opening Advanced resized the window"
+    # nothing is scrolled away at this size: the whole panel is on screen
+    assert panel.scroll.verticalScrollBar().maximum() == 0
+    assert panel.recovery.isVisibleTo(window)
+    bar = window.action_bar
+    assert bar.mapTo(window, bar.rect().bottomLeft()).y() <= window.height()
+    # and the page above keeps enough room to show what is being compressed
+    assert window.tabs.height() >= 160
+
+    # the same when the window is maximised on that screen
+    window.resize(1366, 728)
+    qtbot.wait(100)
+    assert (window.width(), window.height()) == (1366, 728)
+    assert panel.scroll.verticalScrollBar().maximum() == 0
+
+
+def test_a_short_window_scrolls_the_panel_instead_of_growing(window, qtbot, reference_fonts):
+    """1366x768 at 150% scaling is 910x512 logical pixels, about 472 under the taskbar: the panel
+    cannot fit, so it scrolls. (It grew such a window to 940 px.)"""
+    window.show()
+    qtbot.waitExposed(window)
+    window.banner.hide_banner()         # the first-run notice has its own height
+    qtbot.wait(50)                      # ...which the window's minimum gives back on the next pass
+    window.resize(910, 472)
+    qtbot.wait(50)
+    assert window.height() == 472
+    panel = _open_advanced_with_notes(window, qtbot)
+    assert window.height() == 472, window.height()
+    assert panel.scroll.verticalScrollBar().maximum() > 0
+    assert window.tabs.height() >= 160
+    # the last control can still be reached: the scroll area follows the focus
+    panel.scroll.ensureWidgetVisible(panel.recovery)
+    qtbot.wait(50)
+    assert not panel.recovery.visibleRegion().isEmpty()
+
+
+def test_closing_advanced_gives_the_pages_their_minimum_back(window, qtbot):
+    window.show()
+    qtbot.waitExposed(window)
+    window.banner.hide_banner()
+    before = (window.tabs.sizePolicy().verticalPolicy(), window.tabs.minimumHeight(),
+              window.minimumSizeHint().height())
+    window.advanced_toggle.setChecked(True)
+    qtbot.wait(50)
+    window.advanced_toggle.setChecked(False)
+    qtbot.wait(50)
+    assert (window.tabs.sizePolicy().verticalPolicy(), window.tabs.minimumHeight(),
+            window.minimumSizeHint().height()) == before
+    # and the same when the panel is shown without the button (the "Open Advanced" notice)
+    window._focus_params()
+    qtbot.wait(50)
+    assert window.advanced_toggle.isChecked(), "the button still said closed"
+    window.advanced_toggle.setChecked(False)
+    qtbot.wait(50)
+    assert window.minimumSizeHint().height() == before[2]
+
+
+# -- the destination path ----------------------------------------------------
+
+def _deep_folder(tmp_path):
+    deep = tmp_path / "a folder with a long name" / "and another one inside it" / "project files"
+    deep.mkdir(parents=True)
+    (deep / "a.txt").write_text("compress me. " * 4000)
+    return deep
+
+
+def test_a_long_destination_does_not_set_the_windows_minimum_width(window, qtbot, tmp_path):
+    """The label could not be narrower than its text (up to 430 px), so a populated window
+    measured 952 to 1,001 px at its narrowest."""
+    window.show()
+    qtbot.waitExposed(window)
+    _analyse(window, qtbot, [_deep_folder(tmp_path)])
+    qtbot.wait(50)
+    assert window.minimumSizeHint().width() <= 900, window.minimumSizeHint().width()
+    window.resize(900, 600)
+    qtbot.wait(100)
+    assert window.width() == 900
+
+
+def test_the_destination_is_elided_in_the_middle_and_kept_in_full_elsewhere(window, qtbot,
+                                                                              tmp_path):
+    window.show()
+    qtbot.waitExposed(window)
+    _analyse(window, qtbot, [_deep_folder(tmp_path)])
+    window.resize(900, 600)
+    qtbot.wait(100)
+    label = window._dest_label
+    label.grab()                                   # force a paint at this width
+    shown = label.displayed_text()
+    full = str(window._output_path_for(window._pending))
+    assert "…" in shown and not shown.endswith("…"), shown
+    assert shown.endswith(".excmp"), "the file name is the part that must stay readable"
+    assert label.fontMetrics().horizontalAdvance(shown) <= label.width()
+    assert label.toolTip() == full
+    assert label.text() == "→  " + full, "text() is the truth, not what fitted"
+    assert full in label.accessibleName()
+    # the name box keeps a usable width instead of being squeezed to one letter
+    assert window.name_edit.width() >= 120
+
+
+# -- the missing-tool note ---------------------------------------------------
+
+def test_the_missing_tool_note_wraps_instead_of_being_cut(qtbot):
+    table = _table(qtbot, rows=_four())
+    insane = table.cards[Profile.INSANE]
+    note = insane.caveat_label
+    table.resize(1300, 400)
+    qtbot.wait(100)
+    wide = insane.height()
+    one_line = note.height()
+    assert note.fontMetrics().horizontalAdvance(note.text()) <= note.width(), "fits when wide"
+
+    table.resize(850, 400)                         # a 900 px window
+    qtbot.wait(100)
+    assert note.text() == "zpaqfranz missing — runs as Extreme", "nothing is cut"
+    assert note.wordWrap()
+    assert note.height() > one_line, "the note did not take a second line"
+    assert insane.height() > wide
+    # every line of it is inside the row
+    assert note.mapTo(insane, note.rect().bottomLeft()).y() <= insane.height()
+    assert insane.toolTip() == "zpaqfranz missing — runs as Extreme"
+
+
+def test_a_wrapping_note_does_not_inflate_the_minimum_height(qtbot):
+    """A plain word-wrapped QLabel reports the height it would need at its narrowest, and the
+    scrolling page is sized by minimums: four such labels once made a scrollbar out of nothing.
+    This one asks for one line as its minimum and tells the layout its real height per width."""
+    table = _table(qtbot, rows=_four())
+    insane = table.cards[Profile.INSANE]
+    note = insane.caveat_label
+    line = note.fontMetrics().lineSpacing()
+    assert note.minimumSizeHint().height() <= line + 2
+    assert note.sizeHint().height() <= line + 2
+    assert note.hasHeightForWidth()
+    assert note.heightForWidth(2000) <= line + 2
+    assert note.heightForWidth(110) >= 2 * line
+    assert insane.minimumSizeHint().height() <= table.cards[Profile.EXTREME].sizeHint().height()

@@ -13,7 +13,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from PySide6.QtCore import QRect, QSettings, Qt, QThreadPool, QTimer, Signal
+from PySide6.QtCore import (QRect, QSettings, QSize, Qt, QThreadPool, QTimer,
+                            Signal)
 from PySide6.QtGui import (QAction, QCloseEvent, QFontMetrics, QIcon,
                            QKeySequence, QPixmap, QShortcut)
 from PySide6.QtWidgets import (QApplication, QFrame, QHBoxLayout, QLabel,
@@ -55,6 +56,76 @@ from .winintegration import (TBPF_ERROR, TBPF_PAUSED, Notifier, TaskbarProgress,
                              set_dark_titlebar)
 
 DEFAULT_TEMP = Path.home() / ".excmp" / "tmp"
+
+#: What the tab area keeps while the Advanced panel is open: the tab bar, the
+#: intake chip and the analysis headline, so what is being compressed stays in
+#: view above the panel. See MainWindow._make_room_for_advanced.
+ADVANCED_PAGE_FLOOR = 160
+
+
+class _PathLabel(QLabel):
+    """A one-line label that shortens a long path in the middle.
+
+    The destination used to be a plain QLabel, which cannot be narrower than
+    its text: a long path held the label at its 430 px cap, so a populated
+    window could not go below 952 to 1,001 px wide, and past the cap the text
+    was sliced ("...\\manual.excm"). Here the middle gives way, because the two
+    ends are what people check: the drive, and the file name with any " (2)".
+
+    ``text()`` stays the full string; ``displayed_text()`` is what fitted.
+    The preferred width is the full text's, so nothing is shortened while
+    there is room. Only a path set with :meth:`set_path` may be shortened: a
+    sentence set with ``setText`` ("add files to choose a destination") keeps
+    its full width as its minimum, because a sentence with its middle missing
+    is not a sentence.
+    """
+
+    def __init__(self, text: str = "", parent: QWidget | None = None) -> None:
+        super().__init__(text, parent)
+        self._full = text
+        self._shrinks = False
+
+    def setText(self, text: str) -> None:       # noqa: N802 - Qt naming
+        self._full = text
+        self._shrinks = False
+        super().setText(text)
+        # A screen reader gets the whole path, never the shortened one.
+        self.setAccessibleName(text)
+        self.updateGeometry()
+
+    def set_path(self, text: str) -> None:
+        """Show a path, which may be shortened in the middle to fit."""
+        self.setText(text)
+        self._shrinks = True
+        self.updateGeometry()
+
+    def text(self) -> str:
+        return self._full
+
+    def displayed_text(self) -> str:
+        return QLabel.text(self)
+
+    def _line_height(self) -> int:
+        return QLabel.sizeHint(self).height()
+
+    def sizeHint(self) -> QSize:                # noqa: N802 - Qt naming
+        return QSize(self.fontMetrics().horizontalAdvance(self._full) + 2,
+                     self._line_height())
+
+    def minimumSizeHint(self) -> QSize:         # noqa: N802 - Qt naming
+        full = self.sizeHint().width()
+        if not self._shrinks:
+            return QSize(full, self._line_height())
+        # Room for a path at its shortest useful: "→  C:\…\archive.excmp".
+        floor = self.fontMetrics().horizontalAdvance("→  C:\\…\\archive.excmp")
+        return QSize(min(floor, full), self._line_height())
+
+    def paintEvent(self, event) -> None:        # noqa: N802 - Qt naming
+        elided = self.fontMetrics().elidedText(
+            self._full, Qt.TextElideMode.ElideMiddle, self.width())
+        if elided != QLabel.text(self):
+            QLabel.setText(self, elided)
+        super().paintEvent(event)
 
 
 def initial_size(avail_w: int, avail_h: int) -> tuple[int, int]:
@@ -246,6 +317,8 @@ class MainWindow(QMainWindow):
         # (Not a Qt.Popup: its Browse buttons open QFileDialogs, which would
         # dismiss a popup, returning the user to a vanished panel.)
         self.advanced_panel = AdvancedPanel(DEFAULT_TEMP, self)
+        self._tabs_vertical = self.tabs.sizePolicy().verticalPolicy()
+        self.advanced_panel.shownChanged.connect(self._make_room_for_advanced)
         self._sync_temp_hint()
         self.settings_tab.temp_dir.textChanged.connect(lambda _t: self._sync_temp_hint())
         self.advanced_panel.fallback_threads = self.settings_tab.threads.value
@@ -446,9 +519,10 @@ class MainWindow(QMainWindow):
         # Destination, visible BEFORE committing: folder + an editable name.
         # 7-Zip puts the Archive field first in its dialog for the same reason;
         # ours also surfaces unique_path()'s " (2)" rename before it surprises.
-        self._dest_label = QLabel("", self.action_bar)
+        self._dest_label = _PathLabel("", self.action_bar)
         self._dest_label.setObjectName("Muted")
-        # Long paths clip rather than stretch the window; full path in tooltip.
+        # Long paths are shortened in the middle rather than stretching the
+        # window; the full path is the tooltip and the accessible name.
         self._dest_label.setSizePolicy(QSizePolicy.Policy.Maximum,
                                        QSizePolicy.Policy.Preferred)
         self._dest_label.setMaximumWidth(430)
@@ -457,6 +531,9 @@ class MainWindow(QMainWindow):
         self.name_edit.setAccessibleName(self.tr("Archive name"))
         self.name_edit.setClearButtonEnabled(True)
         self.name_edit.setMaximumWidth(220)
+        # A floor, so a narrow window shortens the path beside it and not
+        # this box: it was squeezed to one letter ("m…") at 1,001 px.
+        self.name_edit.setMinimumWidth(120)
         self.name_edit.textChanged.connect(lambda _t: self._refresh_actions())
         # Kept in sync with the Format box below. A fixed ".excmp" here would
         # promise one extension while `_output_path_for` wrote another.
@@ -495,6 +572,26 @@ class MainWindow(QMainWindow):
         row.addWidget(self.measure_button)
         row.addWidget(self.clear_button)
         row.addWidget(self.compress_button)
+
+    def _make_room_for_advanced(self, shown: bool) -> None:
+        """While Advanced is open, the page above it gives way; the window
+        does not grow.
+
+        The tab area's minimum height is its tallest page's (Restore: 310 px),
+        whichever tab is showing, so an open panel was stacked on top of that
+        and a 721 px window became 940, then 758 once the panel was grouped:
+        both more than the 728 px a 1366x768 screen has above the taskbar,
+        which put the Compress button off the screen. The panel only exists
+        on the Compress tab, whose page scrolls, so while it is open the tab
+        area asks for nothing but ``ADVANCED_PAGE_FLOOR`` and the panel takes
+        what it needs. Closing it (or leaving the tab, which closes it) puts
+        the pages' own minimum back.
+        """
+        policy = self.tabs.sizePolicy()
+        policy.setVerticalPolicy(QSizePolicy.Policy.Ignored if shown
+                                 else self._tabs_vertical)
+        self.tabs.setSizePolicy(policy)
+        self.tabs.setMinimumHeight(ADVANCED_PAGE_FLOOR if shown else 0)
 
     def _on_tab_changed(self, index: int) -> None:
         """The action bar commits compress jobs; other tabs have their own."""
@@ -822,6 +919,14 @@ class MainWindow(QMainWindow):
         if not isinstance(summary, AnalysisSummary):
             return
         self._infos = list(infos or [])
+        # A profile somebody chose (a click on a row, or "Compress again")
+        # survives the analysis: the suggestion is marked and explained, but
+        # it is only APPLIED when nothing was chosen. The worker planned for
+        # whatever was selected when it started, which a click during the
+        # analysis has since changed, so the plan is re-made for the choice.
+        chosen = getattr(self, "_profile_touched", False)
+        if chosen:
+            summary = self._summary_for(self.presets.current_profile())
         self._summary = summary
         self._forget_measurements()
         self.analysis_card.set_summary(summary)
@@ -835,7 +940,9 @@ class MainWindow(QMainWindow):
         # card could suggest a preset the table has flagged as not worth it.
         rows = self._refresh_estimates()
         suggested = next((r for r in rows if r.recommended), None)
-        if suggested is not None:
+        if chosen:
+            pass        # the row stays where the person put it
+        elif suggested is not None:
             self.presets.set_recommendation(suggested.profile, suggested.reason)
         else:
             profile, reason = recommend_profile(summary)
@@ -1266,6 +1373,9 @@ class MainWindow(QMainWindow):
 
     def _focus_params(self) -> None:
         self.banner.hide_banner()
+        # Through the button, so it says "open" too. Showing the panel behind
+        # its back left the button reading "▸ Advanced" over an open panel.
+        self.advanced_toggle.setChecked(True)
         self.advanced_panel.setVisible(True)
         self.advanced_panel.params.setFocus()
         self.advanced_panel.params.selectAll()
@@ -1379,6 +1489,9 @@ class MainWindow(QMainWindow):
         self.tabs.setCurrentIndex(0)
         try:
             self.presets.select(Profile(entry.profile))
+            # Repeating a job is choosing its profile: without this the
+            # analysis started below replaced it with the suggestion.
+            self._profile_touched = True
         except ValueError:
             pass
         self.advanced_panel.split.setText(
@@ -1519,7 +1632,7 @@ class MainWindow(QMainWindow):
         # unique_path its own output and grow " (2) (2)..." on every refresh).
         if self._pending and name_ok:
             resolved = self._output_path_for(self._pending)
-            self._dest_label.setText("→  " + str(resolved))
+            self._dest_label.set_path("→  " + str(resolved))
             self._dest_label.setToolTip(str(resolved))
             first = self._pending[0]
             self.name_edit.setPlaceholderText(first.stem or first.name)

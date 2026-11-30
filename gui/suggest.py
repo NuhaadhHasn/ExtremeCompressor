@@ -655,8 +655,9 @@ def _short_caveat(warnings: list[str]) -> str:
     for warning in warnings:
         if "zpaqfranz" in warning:
             # Keeps the tool name: which backend is missing is exactly the kind
-            # of thing this app does not get to be vague about. Short enough
-            # for the chain column - the cells clip rather than wrap now.
+            # of thing this app does not get to be vague about. Kept short
+            # for the chain column, where it wraps onto a second line when
+            # the column is narrower than it (compare_table._WrappingNote).
             return "zpaqfranz missing — runs as Extreme"
     missing = [w.split("tool '")[1].split("'")[0]
                for w in warnings if "tool '" in w and "not installed" in w]

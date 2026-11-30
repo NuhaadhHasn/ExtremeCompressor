@@ -448,17 +448,22 @@ in the tab itself, as one sentence:
   what is different, and shows its size in the archive and in the folder. For a changed file it also says which copy
   is newer, when the archive recorded the date. "Different, same date" means the content changed but the date did
   not, which is how damage on a disk looks. Hover over a row for the full sentence.
-- "1 file could not be read." A file that is open in another program, or that Windows will not let the app read, is
-  never counted as different. The line under the result then says the answer is not complete.
+- "1 file could not be compared." A file that is open in another program, that Windows will not let the app read,
+  or that changed while it was being read, is never counted as different and never as matching. The line under the
+  result then says the answer is not complete. While a file is being read, other programs can read it but cannot
+  write to it.
 
 Things it tells you instead of guessing:
 
 - **Other things in the folder.** If you chose the folder that holds what was archived (your Desktop, say), the
   other items in it are not compared and not called new. The line under the result says how many were left out.
-- **Links.** A link to another place (a junction or symbolic link) inside the folder is not followed. The result
-  says how many were skipped; archived files that sit behind one are listed as not compared.
-- **Capital letters.** A file renamed only by capitals (`Photo.JPG` to `photo.jpg`) still matches, and the result
-  says so.
+- **Links.** A link to another place (a junction or symbolic link) inside the folder is never followed. If the
+  archive holds nothing for it (it was added later), the folder is **not identical**: the link is listed as
+  "A link, not followed", because archiving the folder again would take in whatever it leads to. If the folder was
+  archived with the link in it, the archived files behind it are listed as "Not compared".
+- **Capital letters.** A file or folder renamed only by capitals (`Photo.JPG` to `photo.jpg`) still matches, and the
+  result says so. Windows itself is asked whether two names are the same file, so names that only look alike are not
+  mixed up.
 - **Empty folders** count: one that is missing, or one that is new, is listed.
 - **Which folder?** If the folder you chose and a folder of the same name inside it both hold files from the
   archive, the app asks which one was archived, with two buttons.
@@ -997,16 +1002,23 @@ excmp compare MyGame.excmp MyGame
 | Returns | Meaning |
 |---|---|
 | **0** | Identical: every archived file is in the folder with the same content, and the folder holds nothing else. |
-| **3** | Something differs: a file changed, is missing, or is only in the folder. |
-| **4** | Nothing differs, but some files could not be read (open in another program), so it is not a full answer. |
+| **3** | Something differs: a file changed, is missing, or is only in the folder; an empty folder is missing or new; or the folder holds a link the archive has nothing for. |
+| **4** | Nothing differs, but some files could not be compared (open in another program, changed while being read, or behind a link), so it is not a full answer. |
 | **1** | It could not compare at all: not a folder, not one of our archives, wrong password. |
 
 - `--limit N` lists at most N differing files (default 20) and says how many more there are. `--limit 0` lists
   all. The totals are always exact.
-- `--json` prints the totals and every differing file, for a script.
+- `--json` prints the totals and every differing file, for a script. `totals` holds every number the sentence can
+  mention: `same`, `changed`, `missing`, `only_in_folder`, `could_not_be_compared`, `empty_folders_missing`,
+  `empty_folders_only_in_folder`, `links_not_compared`, `folders_not_opened` and `spelled_differently`.
 - `--layout inside` says `FOLDER` is the folder that was archived; `--layout parent` says it holds what was
   archived. You only need it when the command stops and asks, which happens when both readings find files.
-- Links inside the folder are not followed. A file that could not be read is reported as that, never as changed.
+- Links (junctions, symbolic links) inside the folder are never followed. A link the archive holds nothing for is
+  a difference (returns 3). Archived files that sit behind a link are "not compared" (returns 4).
+- A file that could not be read, or that changed while it was being read, is reported as "not compared", never as
+  changed and never as matching.
+- An archive in several parts, or with a password, is first joined or unlocked in the temp folder. In the app,
+  **Stop comparing** stops that copy too, and removes it.
 - Somebody else's archive (a zip, a 7z) has no saved fingerprints, so it is refused.
 
 `verify --deep --source DIR` also re-reads your originals, but it restores the whole archive first. To check a folder,

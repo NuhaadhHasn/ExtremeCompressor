@@ -67,9 +67,11 @@ def test_json_is_machine_readable_and_complete(tmp_path, capsys):
     assert code == 3
     assert payload["identical"] is False and payload["complete"] is True
     assert payload["layout"] == "inside"
+    # every number the sentence can mention is here, so "complete: false" never arrives with all-zero totals
     assert payload["totals"] == {"in_archive": 4, "same": 3, "changed": 1, "missing": 0, "only_in_folder": 0,
-                                 "could_not_be_read": 0, "empty_folders_missing": 0,
-                                 "empty_folders_only_in_folder": 0}
+                                 "could_not_be_compared": 0, "empty_folders_missing": 0,
+                                 "empty_folders_only_in_folder": 0, "links_not_compared": 0,
+                                 "folders_not_opened": 0, "spelled_differently": 0}
     (entry,) = payload["entries"]
     assert entry["name"] == "docs/f01.txt" and entry["status"] == "changed"
     assert entry["folder_size"] == len("edited") and entry["archive_size"] > entry["folder_size"]
@@ -119,7 +121,7 @@ def test_a_file_that_could_not_be_read_exits_four(tmp_path, capsys):
         code = _run(tmp_path, arc, src)
     out = capsys.readouterr().out
     assert code == cli.EXIT_INCOMPLETE == 4, out
-    assert "could not be read" in out and "docs/f01.txt" in out and "in use" in out
+    assert "1 file could not be compared." in out and "docs/f01.txt" in out and "in use" in out
     assert "Identical" not in out
 
 
@@ -139,9 +141,97 @@ def test_piped_the_way_a_script_runs_it(tmp_path):
 
     proc = subprocess.run(base, capture_output=True, text=True, timeout=120)
     assert proc.returncode == 0, proc.stderr
-    assert proc.stdout.strip().splitlines()[-1].startswith("Identical") or "Identical" in proc.stdout
+    assert "Identical: all 4 files match." in proc.stdout.replace("\r", "\n").splitlines()
 
     (src / "f01.txt").write_text("edited", encoding="utf-8")
     proc = subprocess.run(base + ["--json"], capture_output=True, text=True, timeout=120)
     assert proc.returncode == 3, proc.stderr
     assert json.loads(proc.stdout)["totals"]["changed"] == 1
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="junctions are a Windows thing")
+def test_a_link_added_to_the_folder_is_a_difference_not_identical(tmp_path, capsys):
+    """The reviewer's case: two archived files, and a junction added beside them. It used to exit 0."""
+    import os
+
+    import _winapi
+
+    src, arc = _made(tmp_path, files=2)
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "secret.txt").write_text("behind the link", encoding="utf-8")
+    _winapi.CreateJunction(str(outside), str(src / "extra"))
+    try:
+        code = _run(tmp_path, arc, src)
+        out = capsys.readouterr().out
+        json_code = _run(tmp_path, arc, src, "--json")
+        payload = json.loads(capsys.readouterr().out)
+    finally:
+        os.rmdir(src / "extra")
+    assert code == json_code == cli.EXIT_DIFFERENT, out
+    assert "Identical" not in out
+    assert "1 link in the folder was not compared." in out and "docs/extra" in out
+    assert "secret" not in out
+    assert payload["identical"] is False and payload["totals"]["links_not_compared"] == 1
+    assert [e["status"] for e in payload["entries"]] == ["link"]
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="junctions are a Windows thing")
+def test_files_archived_through_a_link_exit_four_not_compared(tmp_path, capsys):
+    import os
+
+    import _winapi
+
+    src = tmp_path / "docs"
+    src.mkdir()
+    (src / "a.txt").write_text("alpha " * 300, encoding="utf-8")
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "far.txt").write_text("reached through the junction " * 40, encoding="utf-8")
+    _winapi.CreateJunction(str(outside), str(src / "through"))
+    try:
+        arc = tmp_path / "docs.excmp"
+        engine.compress([src], arc, Profile.FAST, StageContext(temp_dir=tmp_path / "t"))
+        code = _run(tmp_path, arc, src, "--json")
+        payload = json.loads(capsys.readouterr().out)
+    finally:
+        os.rmdir(src / "through")
+    assert code == cli.EXIT_INCOMPLETE
+    assert payload["complete"] is False and payload["identical"] is False
+    assert payload["totals"]["could_not_be_compared"] == 1 and payload["totals"]["links_not_compared"] == 0
+
+
+def test_the_help_says_what_happens_to_links(capsys):
+    with pytest.raises(SystemExit):
+        cli.main(["compare", "--help"])
+    text = " ".join(capsys.readouterr().out.split())
+    assert "never followed" in text and "exit" in text.lower()
+
+
+def test_a_name_the_console_cannot_print_does_not_turn_a_difference_into_an_error(tmp_path):
+    """Found by running it: a file named with the Kelvin sign, on a console in the Western code page. Printing its
+    name raised, the command's catch-all printed "error:" and the exit code was 1, "could not compare", for a
+    comparison that had finished and found a difference."""
+    import os
+
+    src, arc = _made(tmp_path)
+    try:
+        (src / "K elvin.txt").write_text("new", encoding="utf-8")
+    except OSError:
+        pytest.skip("this file system cannot hold that name")
+    proc = subprocess.run([sys.executable, "-m", "excmp", "compare", str(arc), str(src), "--temp", str(tmp_path / "t")],
+                          capture_output=True, timeout=120, env=dict(os.environ, PYTHONIOENCODING="cp1252"))
+    out = proc.stdout.decode("cp1252")
+    assert proc.returncode == cli.EXIT_DIFFERENT, proc.stderr.decode("cp1252", "replace")
+    assert "1 file is only in the folder." in out
+    assert "\\u212a elvin.txt" in out, "the name is shown escaped, not dropped"
+    assert "nothing was changed" in out, "the report stopped half way"
+
+
+def test_one_file_matches_is_said_in_good_english(tmp_path, capsys):
+    if sys.platform != "win32":
+        pytest.skip("capitals are one name only on Windows")
+    src, arc = _made(tmp_path)
+    (src / "f01.txt").rename(src / "F01.TXT")
+    assert _run(tmp_path, arc, src) == 0
+    assert "1 file matches but is spelled with different capital letters" in capsys.readouterr().out

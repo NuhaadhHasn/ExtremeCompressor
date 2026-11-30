@@ -70,6 +70,16 @@ def _breakable(path) -> str:
     return str(path).replace("\\", "\\​").replace("/", "/​")
 
 
+def _announce(widget: QWidget) -> None:
+    """Tell a screen reader that ``widget`` now says something worth hearing, without moving the focus (an
+    accessibility alert). Never an error: with no assistive technology running there is nobody to tell."""
+    try:
+        from PySide6.QtGui import QAccessible, QAccessibleEvent
+        QAccessible.updateAccessibility(QAccessibleEvent(widget, QAccessible.Event.Alert))
+    except Exception:                                    # noqa: BLE001
+        pass
+
+
 class DragRefused(Exception):
     """The files cannot be dragged out; the message says why, in words for the person."""
 
@@ -189,6 +199,7 @@ class ExtractTab(QWidget):
         self._password: str | None = None
         self._locked = False            # our own password-protected .excmp (not a zip until decrypted)
         self._pending: str | None = None        # what the user asked for while the password was missing
+        self._pending_for: Path | None = None   # ... and the archive it was asked about
         self._temp_dir = Path(tempfile.gettempdir()) / "excmp"
 
         # One at a time: listing is cheap, and two 7-Zip launches racing to
@@ -214,6 +225,7 @@ class ExtractTab(QWidget):
         self._compare_signals.cancelled.connect(self._on_compare_cancelled)
         self._compare_run = 0                       # the run whose news is still wanted
         self._compare_worker = None
+        self._compare_stopping = False              # Stop was pressed and the worker has not reported back yet
         self._compare_for: Path | None = None       # the archive the panel is about
         self._compare_folder: Path | None = None
         self._compare_wanted: tuple[Path, str] | None = None    # asked for while the password was missing
@@ -429,6 +441,7 @@ class ExtractTab(QWidget):
         """Ask inline (the Banner owns the field) and remember what was asked for: the job starts as soon as
         the password arrives, so the user does not press the same button twice."""
         self._pending = action
+        self._pending_for = archive
         self.passwordRequired.emit(archive)
 
     def is_locked(self) -> bool:
@@ -468,6 +481,12 @@ class ExtractTab(QWidget):
         # restore that never asked for the password).
         locked = exists and is_encrypted(archive)
         self._locked = locked
+        if self._pending is not None and archive != self._pending_for:
+            # The Archive field now names another file. What was asked for (a restore, a check, a comparison with a
+            # folder chosen for the OLD archive) was asked about that one; a password arriving later must not start
+            # it on this one.
+            self._pending = None
+            self._compare_wanted = None
         # A split archive's first part (name.excmp.001, with our .volumes.sha256 beside it) is a slice of the
         # container, not a zip: is_excmp cannot see it either. Somebody else's .001 has no such sidecar.
         from excmp.volumes import is_first_part, missing_parts, part_paths, sidecar_for
@@ -650,6 +669,7 @@ class ExtractTab(QWidget):
         self.compare_headline.setObjectName("Verdict")
         self.compare_headline.setWordWrap(True)
         self.compare_headline.setTextFormat(Qt.TextFormat.PlainText)
+        self.compare_headline.setAccessibleDescription(self.tr("The result of comparing the archive with a folder"))
         box.addWidget(self.compare_headline)
 
         self.compare_detail = QLabel("", panel)
@@ -713,7 +733,7 @@ class ExtractTab(QWidget):
         if self._compare_worker is not None:
             button.setText(self.tr("Stop comparing"))
             tip = self.tr("Stop the comparison. Nothing has been changed.")
-            button.setEnabled(True)
+            button.setEnabled(not self._compare_stopping)        # pressed once: off until it has really stopped
         else:
             button.setText(self.tr("Compare with a folder…"))
             exists = Path(self.archive_edit.text().strip('" ')).is_file()
@@ -756,7 +776,7 @@ class ExtractTab(QWidget):
         self._compare_worker = CompareWorker(self._compare_run, archive, folder, password, self._temp_dir,
                                              self._compare_signals, layout, COMPARE_ROWS)
         self._show_compare(self.tr("Comparing with “%s”…") % (folder.name or str(folder)),
-                           self.tr("Reading the folder…"), "")
+                           self.tr("Reading the folder…"), "", announce=False)
         self.compare_progress.setValue(0)
         self.compare_progress.setVisible(True)
         self._refresh_compare_button()
@@ -773,11 +793,13 @@ class ExtractTab(QWidget):
         worker = self._compare_worker
         if worker is not None:
             worker.cancel()
-            self.compare_button.setEnabled(False)            # until it has really stopped
+            self._compare_stopping = True                    # until it has really stopped
+            self._refresh_compare_button()
         if wait_ms:
             self._compare_pool.waitForDone(wait_ms)
             self._compare_run += 1
             self._compare_worker = None
+            self._compare_stopping = False
             self._refresh_compare_button()
 
     def _stop_compare_on_quit(self) -> None:
@@ -788,6 +810,7 @@ class ExtractTab(QWidget):
         if self._compare_worker is not None:
             self._compare_worker.cancel()
             self._compare_worker = None
+        self._compare_stopping = False
         self._compare_run += 1                               # late news from the old run is not wanted
         self._compare_for = None
         self._compare_wanted = None
@@ -795,7 +818,7 @@ class ExtractTab(QWidget):
         self.compare_panel.setVisible(False)
         self._refresh_compare_button()
 
-    def _show_compare(self, headline: str, detail: str, tone: str) -> None:
+    def _show_compare(self, headline: str, detail: str, tone: str, announce: bool = True) -> None:
         from ..theme import repolish
 
         self.compare_headline.setText(headline)
@@ -803,8 +826,11 @@ class ExtractTab(QWidget):
         repolish(self.compare_headline)
         self.compare_detail.setText(detail)
         self.compare_detail.setVisible(bool(detail))
-        # A screen reader that lands on the panel hears the answer, not just "frame".
+        # A screen reader that lands on the panel hears the answer, not just "frame"; and because nothing moves the
+        # focus when the answer arrives, the sentence is also sent as an alert.
         self.compare_panel.setAccessibleDescription(headline)
+        if announce:
+            _announce(self.compare_headline)
         for part in (self.compare_progress, self.compare_this_button, self.compare_inner_button,
                      self.compare_list, self.compare_more):
             part.setVisible(False)
@@ -816,6 +842,7 @@ class ExtractTab(QWidget):
         if run != self._compare_run:
             return False
         self._compare_worker = None
+        self._compare_stopping = False
         self._refresh_compare_button()
         return True
 
@@ -871,9 +898,12 @@ class ExtractTab(QWidget):
         if not result.complete:
             detail.append(self.tr("Not everything could be compared, so this is not a full answer."))
         detail.append(self.tr("Compared with %(folder)s (%(how)s).") % {"folder": _breakable(result.folder), "how": how})
-        detail.extend(result.notes)
         detail.append(self.tr("Nothing was changed."))
-        self._show_compare(result.summary(), " ".join(detail),
+        # Each note on a line of its own: run together they were a wall of text (seen in a render). A link the list
+        # already names is not said a second time.
+        notes = [note for note in result.notes if not (result.extra_links and "in the folder" in note
+                                                       and "not compared:" in note)]
+        self._show_compare(result.summary(), "\n".join([" ".join(detail), *notes]),
                            "ok" if result.identical else "warn")
 
         shown = result.entries[:COMPARE_ROWS]
@@ -911,13 +941,17 @@ class ExtractTab(QWidget):
             what = self.tr("Missing from the folder")
             said = (self.tr("an empty folder that is missing from the folder.") if entry.is_dir
                     else self.tr("missing from the folder. %s in the archive.") % in_archive)
+        elif entry.status == cmp.LINK:
+            what = self.tr("A link, not followed")
+            said = self.tr("a link to another place. Links are never followed, so what it leads to was not compared, "
+                           "and the archive holds nothing for it.")
         elif entry.status == cmp.EXTRA:
             what = self.tr("Only in the folder")
             said = (self.tr("an empty folder that is only in the folder, not in the archive.") if entry.is_dir
                     else self.tr("only in the folder, not in the archive. %s.") % in_folder)
         else:
-            what = self.tr("Could not be read")
-            said = self.tr("could not be read, so it was not compared: %s.") % (entry.detail or self.tr("no reason given"))
+            what = self.tr("Not compared")
+            said = self.tr("not compared: %s.") % (entry.detail or self.tr("no reason given"))
         if entry.is_dir:
             in_archive = in_folder = dash
         item = QTreeWidgetItem(self.compare_list)

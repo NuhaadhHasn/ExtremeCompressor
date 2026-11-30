@@ -1553,8 +1553,15 @@ def compress(inputs: list[Path], out_path: Path, profile: Profile,
 @contextmanager
 def opened_for_reading(archive: Path, ctx: StageContext,
                        password: str | None = None,
-                       keyfile: Path | None = None):
+                       keyfile: Path | None = None, *,
+                       cancel: threading.Event | None = None):
     """Yield a plain, readable archive path, whatever shape it arrived in.
+
+    ``cancel``, when given, stops the join or the decryption between blocks
+    (``StageError("...: cancelled")``, nothing left in temp). Only the folder
+    comparison passes one: it makes this copy merely to read the manifest, and
+    a Stop that waited for a whole 50 GB archive to be copied first was no
+    Stop. Every other caller is unchanged.
 
     An ``.excmp`` can reach a reader wearing two disguises, and both defeated
     every entry point until 2026-09-03:
@@ -1585,7 +1592,8 @@ def opened_for_reading(archive: Path, ctx: StageContext,
     try:
         if is_first_part(current):
             scratch = Path(tempfile.mkdtemp(prefix="excmp-join-", dir=ctx.temp_dir))
-            current = join_parts(current, scratch / current.with_suffix("").name)
+            current = join_parts(current, scratch / current.with_suffix("").name,
+                                 cancel=cancel)
 
         if _is_encrypted(current):
             if not password:
@@ -1603,7 +1611,8 @@ def opened_for_reading(archive: Path, ctx: StageContext,
                 # "supply the same file as well as the password" through an API
                 # that would not take it. Reproduced 2026-09-09; see
                 # tests/test_keyfile_roundtrip.py.
-                current = decrypt_file(current, plain, password, keyfile)
+                current = decrypt_file(current, plain, password, keyfile,
+                                       cancel=cancel)
             except WrongPasswordError as exc:
                 # Re-raised as the archive-level error the surfaces already
                 # know how to turn into a password prompt.
@@ -2161,13 +2170,18 @@ def compare_folder(archive: Path, folder: Path, ctx: StageContext,
     if ctx.cancel.is_set():
         raise StageError("compare: cancelled")
     ctx.temp_dir.mkdir(parents=True, exist_ok=True)
-    with opened_for_reading(archive, ctx, password, keyfile) as opened:
-        if not is_excmp(opened):
-            raise ContainerError(
-                f"{archive.name} was not made by ExtremeCompressor, so it holds no saved fingerprints to compare a "
-                f"folder with. Restore it to a new folder and compare the two folders instead")
-        with zipfile.ZipFile(opened) as zf:
-            manifest = _read_manifest(zf, opened)
+    try:
+        with opened_for_reading(archive, ctx, password, keyfile, cancel=ctx.cancel) as opened:
+            if not is_excmp(opened):
+                raise ContainerError(
+                    f"{archive.name} was not made by ExtremeCompressor, so it holds no saved fingerprints to compare "
+                    f"a folder with. Restore it to a new folder and compare the two folders instead")
+            with zipfile.ZipFile(opened) as zf:
+                manifest = _read_manifest(zf, opened)
+    except StageError as exc:
+        if ctx.cancel.is_set():                 # stopped while joining or unlocking: one name for every cancel
+            raise StageError("compare: cancelled") from exc
+        raise
 
     def progress(done: int, total: int, done_bytes: int, total_bytes: int) -> None:
         if total_bytes:

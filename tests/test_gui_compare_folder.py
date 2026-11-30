@@ -178,10 +178,10 @@ def test_a_file_that_could_not_be_read_is_never_called_different(window, qtbot, 
     tab.set_archive(arc)
     tab.start_compare(src)
     _finish(qtbot, tab)
-    assert tab.compare_headline.text() == "1 file could not be read."
+    assert tab.compare_headline.text() == "1 file could not be compared."
     assert "Identical" not in tab.compare_headline.text()
     (row,) = _rows(tab)
-    assert row[1] == "Could not be read"
+    assert row[1] == "Not compared"
     assert "in use by another program" in tab.compare_list.topLevelItem(0).toolTip(0)
     assert "not everything could be compared" in tab.compare_detail.text().lower()
 
@@ -395,3 +395,99 @@ def test_the_contents_list_and_its_drag_note_are_untouched_by_a_comparison(windo
     assert after == before
     assert tab.contents.dragEnabled()
     assert "Drag files out" in tab.drag_note.text()
+
+
+# -- review, 2026-11-30 --------------------------------------------------------------------------------------------------
+
+def test_a_link_in_the_folder_is_listed_in_words(window, qtbot, made, monkeypatch):
+    src, arc = made
+
+    def fake(archive, folder, ctx, password=None, **kw):
+        return cmp.FolderComparison(
+            folder=Path(folder), layout=cmp.INSIDE, files_in_archive=3, archive=Path(archive), same=3, extra_links=1,
+            entries=[cmp.CompareEntry("photos/elsewhere", cmp.LINK, detail="a link to another place")])
+
+    monkeypatch.setattr(engine, "compare_folder", fake)
+    tab = window.extract_tab
+    tab.set_archive(arc)
+    tab.start_compare(src)
+    _finish(qtbot, tab)
+    assert tab.compare_headline.text() == "1 link in the folder was not compared."
+    assert tab.compare_headline.property("tone") == "warn"
+    (row,) = _rows(tab)
+    assert row[0] == "photos/elsewhere" and row[1] == "A link, not followed"
+    spoken = tab.compare_list.topLevelItem(0).data(0, Qt.ItemDataRole.AccessibleTextRole)
+    assert "links are never followed" in spoken.lower()
+
+
+def test_the_result_is_announced_to_a_screen_reader(window, qtbot, made, monkeypatch):
+    """Nothing moves focus when the answer arrives, so it is sent as an accessibility alert, with the sentence as
+    the panel's description for anyone who goes looking."""
+    src, arc = made
+    said: list[str] = []
+    monkeypatch.setattr(et, "_announce", lambda widget: said.append(widget.text()))
+    tab = window.extract_tab
+    tab.set_archive(arc)
+    tab.start_compare(src)
+    _finish(qtbot, tab)
+    assert said[-1] == "Identical: all 3 files match."
+    assert tab.compare_panel.accessibleDescription() == "Identical: all 3 files match."
+    assert tab.compare_headline.accessibleDescription() != ""
+
+    tab.start_compare(src.parent / "no-such-folder")
+    _finish(qtbot, tab)
+    assert said[-1].startswith("Could not compare:")
+
+
+def test_announcing_does_not_need_a_screen_reader_to_be_there(window):
+    et._announce(window.extract_tab.compare_headline)        # must simply not raise
+
+
+def test_stop_stays_pressed_until_the_comparison_has_stopped(window, qtbot, made, monkeypatch):
+    """Stop disables the button until the worker has really stopped. Typing in a field re-checks every button, and
+    used to switch this one back on."""
+    src, arc = made
+    held = _Held()
+    monkeypatch.setattr(engine, "compare_folder", held)
+    release = threading.Event()
+    real_call = held.__call__
+
+    def slow_to_stop(archive, folder, ctx, password=None, **kw):
+        try:
+            return real_call(archive, folder, ctx, password, **kw)
+        finally:
+            release.wait(5)                                  # cancelled, but not gone yet
+
+    monkeypatch.setattr(engine, "compare_folder", slow_to_stop)
+    tab = window.extract_tab
+    tab.set_archive(arc)
+    tab.start_compare(src)
+    qtbot.waitUntil(held.started.is_set, timeout=10_000)
+    tab.compare_button.click()
+    assert not tab.compare_button.isEnabled()
+    tab.dest_edit.setText(str(src.parent / "somewhere else"))        # runs the tab's validation
+    assert not tab.compare_button.isEnabled(), "validation switched Stop back on while it was still stopping"
+    release.set()
+    _finish(qtbot, tab)
+    assert tab.compare_button.isEnabled() and tab.compare_button.text() == "Compare with a folder…"
+
+
+def test_a_password_asked_for_one_archive_never_starts_a_comparison_of_another(window, qtbot, tmp_path, made):
+    """Waiting for a password, the Archive field is retyped to another protected archive. The password that then
+    arrives must not compare the NEW archive with the folder chosen for the OLD one."""
+    pytest.importorskip("argon2")
+    src, _plain = made
+    locked = []
+    for name in ("one", "two"):
+        arc = tmp_path / f"{name}.excmp"
+        engine.compress([src], arc, Profile.FAST, StageContext(temp_dir=tmp_path / "t"), password="correct horse")
+        locked.append(arc)
+    tab = window.extract_tab
+    tab.set_archive(locked[0])
+    with qtbot.waitSignal(tab.passwordRequired, timeout=5000):
+        tab.start_compare(src)
+
+    tab.archive_edit.setText(str(locked[1]))                 # typed, not chosen: set_archive is not called
+    tab.unlock_with("correct horse")
+    assert not tab.is_comparing(), "the old folder was compared with the newly typed archive"
+    assert not tab.compare_panel.isVisibleTo(tab)

@@ -672,7 +672,7 @@ EXIT_DIFFERENT = 3
 EXIT_INCOMPLETE = 4
 
 _COMPARE_LABELS = {"changed": "changed", "missing": "missing", "extra": "only in folder",
-                   "unreadable": "could not read"}
+                   "unreadable": "not compared", "link": "link"}
 
 
 def _compare_line(entry) -> str:
@@ -689,6 +689,8 @@ def _compare_line(entry) -> str:
                 "same": "; same date and time on both"}.get(entry.newer, "")
     elif entry.status == "unreadable":
         why = entry.detail
+    elif entry.status == "link":
+        why = "links are never followed, so what it leads to was not compared"
     elif entry.is_dir:
         why = "an empty folder"
     return f"  {label:<15} {entry.name}" + (f"  ({why})" if why else "")
@@ -730,16 +732,22 @@ def cmd_compare(args: argparse.Namespace) -> int:
                 "changed": result.changed,
                 "missing": result.missing,
                 "only_in_folder": result.extra,
-                "could_not_be_read": result.unreadable,
+                # could not be opened or read, changed while being read, or behind a link: never "changed"
+                "could_not_be_compared": result.unreadable,
                 "empty_folders_missing": result.missing_dirs,
                 "empty_folders_only_in_folder": result.extra_dirs,
+                # links in the folder that the archive holds nothing for: each is a difference
+                "links_not_compared": result.extra_links,
+                "folders_not_opened": result.folders_unreadable,
+                # matching files whose names differ only as far as Windows calls them the same (counted in "same")
+                "spelled_differently": result.case_only,
             },
             "entries": [{"name": e.name, "status": e.status, "archive_size": e.archive_size,
                          "folder_size": e.folder_size, "newer": e.newer, "detail": e.detail,
                          "is_dir": e.is_dir} for e in result.entries],
             "not_listed": result.not_listed,
             "not_part_of_the_archive": result.outside,
-            "links_not_followed": result.links_skipped,
+            "links_met": result.links_skipped,
             "notes": result.notes,
             "bytes_read": result.bytes_read,
             "elapsed_s": round(result.elapsed_s, 1),
@@ -981,8 +989,16 @@ def build_parser() -> argparse.ArgumentParser:
                          "itself; requires --deep")
     pv.set_defaults(func=cmd_verify)
 
-    pcmp = sub.add_parser("compare", help="say whether a folder still holds exactly the files in an .excmp "
-                                          "archive (reads only the folder; unpacks and writes nothing)")
+    pcmp = sub.add_parser(
+        "compare",
+        help="say whether a folder still holds exactly the files in an .excmp "
+             "archive (reads only the folder; unpacks and writes nothing)",
+        description="Compare FOLDER with ARCHIVE without unpacking the archive. Exit codes: 0 identical; "
+                    "3 something differs (a changed, missing or new file or empty folder, or a link in the "
+                    "folder that the archive holds nothing for); 4 nothing differs but some files could not be "
+                    "compared (in use, changed while being read, or behind a link); 1 it could not compare at "
+                    "all. Links (junctions, symbolic links) are never followed: one added to the folder is a "
+                    "difference, and archived files that sit behind one are 'not compared'.")
     pcmp.add_argument("archive")
     pcmp.add_argument("folder", help="the folder that was archived, or the folder that holds it")
     pcmp.add_argument("--layout", choices=["auto", "inside", "parent"], default="auto",
@@ -1023,6 +1039,14 @@ def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
     _frame.pending = False
+    # A file name the console's code page cannot show (found with a Kelvin sign on cp1252, in `compare`) must not
+    # raise out of `print`: the catch-all below would call a finished job "error:" and return 1. Such a character is
+    # shown escaped (K) instead. Every command prints file names, so this is set for all of them.
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.reconfigure(errors="backslashreplace")
+        except (AttributeError, ValueError, OSError):
+            pass                                # not a real text stream: nothing to set
     if (getattr(args, "keyfile", None) and args.func is cmd_compress
             and not getattr(args, "password", False)):
         # A keyfile alone is a legitimate single factor as far as `crypto` is

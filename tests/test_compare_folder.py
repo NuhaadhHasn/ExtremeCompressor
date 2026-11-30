@@ -221,37 +221,45 @@ def test_the_payload_is_never_unpacked(made, tmp_path, monkeypatch):
     assert engine.compare_folder(arc, src, _ctx(tmp_path)).identical
 
 
+
+class _Spy:
+    """A file that records the size of every read, and can do something after the n-th one."""
+
+    def __init__(self, fh, reads, after=None):
+        self._fh, self._reads, self._after = fh, reads, after
+
+    def read(self, n=-1):
+        data = self._fh.read(n)
+        self._reads.append(n)
+        if self._after is not None:
+            self._after(len(self._reads))
+        return data
+
+    def __getattr__(self, name):
+        return getattr(self._fh, name)
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        self._fh.close()
+
+
+def _spy_on_reads(monkeypatch, reads, after=None, how=None):
+    """Every file the comparison opens goes through a `_Spy`. ``how`` forces what the open claims about writers."""
+    real = compare._open
+
+    def spied(path):
+        fh, claimed = real(path) if how is None else (open(path, "rb"), how)
+        return _Spy(fh, reads, after), claimed
+
+    monkeypatch.setattr(compare, "_open", spied)
+
+
 def test_files_are_hashed_in_pieces_never_read_whole(made, tmp_path, monkeypatch):
     src, arc = made
     reads: list[int] = []
-    real_open = open
-
-    class Spy:
-        def __init__(self, fh):
-            self._fh = fh
-
-        def read(self, n=-1):
-            reads.append(n)
-            return self._fh.read(n)
-
-        def readinto(self, buf):
-            reads.append(len(buf))
-            return self._fh.readinto(buf)
-
-        def __getattr__(self, name):
-            return getattr(self._fh, name)
-
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *exc):
-            self._fh.close()
-
-    def spy_open(path, mode="r", *a, **k):
-        fh = real_open(path, mode, *a, **k)
-        return Spy(fh) if "b" in mode and str(path).replace("\\\\?\\", "").startswith(str(src)) else fh
-
-    monkeypatch.setattr(compare, "open", spy_open, raising=False)
+    _spy_on_reads(monkeypatch, reads)
     monkeypatch.setattr(compare, "_CHUNK", 4096)
     assert engine.compare_folder(arc, src, _ctx(tmp_path)).identical
     assert reads, "no file was read through the module's open"
@@ -396,9 +404,12 @@ def test_a_locked_file_of_another_size_is_changed_all_the_same(made, tmp_path):
     assert (result.changed, result.unreadable) == (1, 0)
 
 
+
 @windows_only
-def test_a_junction_is_not_followed_out_of_the_folder(made, tmp_path):
-    """A junction inside the folder that leads somewhere else: nothing behind it is read or listed, and it is said."""
+def test_a_link_added_to_the_folder_is_a_difference_and_is_never_followed(made, tmp_path):
+    """A junction put into the folder after archiving. The archiver follows junctions, so archiving this folder again
+    would hold what is behind it; calling the folder identical would be false. Nothing behind it is read or listed
+    (links are never followed), so the link itself is the difference."""
     import _winapi
 
     src, arc = made
@@ -413,10 +424,66 @@ def test_a_junction_is_not_followed_out_of_the_folder(made, tmp_path):
     finally:
         os.rmdir(link)                                  # unlinks the junction; its target is not touched
     assert (outside / "secret.txt").is_file()
-    assert result.links_skipped == 1
-    assert result.extra == 0 and not any("secret" in name for name in seen)
-    assert result.same == 4 and result.identical
-    assert any("link" in note for note in result.notes)
+    assert not any("secret" in name for name in seen), "something behind the link was listed"
+    assert result.same == 4 and result.extra == 0
+    assert result.extra_links == 1 and result.links_skipped == 1
+    assert not result.identical, "a folder with a link the archive knows nothing about was called identical"
+    assert result.differences == 1 and result.complete
+    entry = _by_name(result)["photos/sub/elsewhere"]
+    assert entry.status == compare.LINK and "link" in entry.detail
+    assert result.summary() == "1 link in the folder was not compared."
+
+
+@windows_only
+def test_a_junction_that_was_there_when_the_folder_was_archived_could_not_be_compared(tmp_path):
+    """The other way round: the archiver followed the junction, so the archive holds what was behind it. Those files
+    are not followed now, so they are neither missing nor matching: not compared. The link itself is accounted for."""
+    import _winapi
+
+    src = _tree(tmp_path / "photos")
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "far.txt").write_text("reached through the junction " * 50, encoding="utf-8")
+    link = src / "elsewhere"
+    _winapi.CreateJunction(str(outside), str(link))
+    try:
+        arc = tmp_path / "photos.excmp"
+        engine.compress([src], arc, Profile.FAST, _ctx(tmp_path))
+        assert "photos/elsewhere/far.txt" in {e.name for e in engine.list_archive(arc).entries}
+        result = engine.compare_folder(arc, src, _ctx(tmp_path))
+    finally:
+        os.rmdir(link)
+    assert (result.same, result.missing, result.unreadable) == (4, 0, 1)
+    assert result.extra_links == 0, "the archive accounts for this link"
+    assert "link" in _by_name(result)["photos/elsewhere/far.txt"].detail
+    assert not result.complete and not result.identical and result.differences == 0
+
+
+def _symlink_or_skip(target: Path, link: Path) -> None:
+    try:
+        os.symlink(target, link)
+    except (OSError, NotImplementedError) as exc:
+        pytest.skip(f"this account may not create symbolic links here: {exc}")
+
+
+def test_a_symbolic_link_to_a_file_is_not_read_through(made, tmp_path):
+    src, arc = made
+    elsewhere = tmp_path / "elsewhere.txt"
+    elsewhere.write_text("alpha " * 4000, encoding="utf-8")       # the very bytes the archive holds for a.txt
+
+    _symlink_or_skip(elsewhere, src / "added.txt")
+    added = engine.compare_folder(arc, src, _ctx(tmp_path))
+    assert added.extra_links == 1 and added.extra == 0 and not added.identical
+    assert _by_name(added)["photos/added.txt"].status == compare.LINK
+    (src / "added.txt").unlink()
+
+    (src / "a.txt").unlink()
+    _symlink_or_skip(elsewhere, src / "a.txt")                    # an archived file swapped for a link to a copy
+    swapped = engine.compare_folder(arc, src, _ctx(tmp_path))
+    entry = _by_name(swapped)["photos/a.txt"]
+    assert entry.status == compare.UNREADABLE and "link" in entry.detail
+    assert (swapped.same, swapped.unreadable, swapped.extra_links) == (3, 1, 0)
+    assert not swapped.identical and not swapped.complete
 
 
 @windows_only
@@ -499,9 +566,10 @@ def test_two_archived_names_that_collide_on_windows_are_not_both_matched_by_one_
     assert _by_name(result)["proj/README.TXT"].status == compare.MISSING
 
 
-def test_a_hostile_ledger_name_never_reaches_the_file_system(tmp_path):
-    """Ledger keys come out of the archive. Only names found by walking the folder are ever opened, so `../secret`
-    is simply a file the folder does not have."""
+
+def test_a_hostile_ledger_name_never_reaches_the_file_system(tmp_path, monkeypatch):
+    """Ledger keys come out of the archive. A name is looked up on disk only after it has passed the path validator,
+    so `../secret` is simply a file the folder does not have - and nothing outside the folder is even asked about."""
     folder = tmp_path / "proj"
     folder.mkdir()
     secret = tmp_path / "secret.txt"
@@ -509,9 +577,15 @@ def test_a_hostile_ledger_name_never_reaches_the_file_system(tmp_path):
     digest = hashlib.sha256(secret.read_bytes()).hexdigest()
     ledger = {"proj/../secret.txt": {"size": secret.stat().st_size, "sha256": digest},
               "../secret.txt": {"size": secret.stat().st_size, "sha256": digest}}
+    asked: list[str] = []
+    for name in ("lstat", "stat"):
+        real = getattr(os, name)
+        monkeypatch.setattr(compare.os, name,
+                            lambda path, *a, _real=real, **k: (asked.append(str(path)), _real(path, *a, **k))[1])
     for layout in (compare.AUTO, compare.PARENT):
         result = compare.compare_ledger(ledger, [], folder, layout=layout)
         assert result.same == 0 and result.missing == 2
+    assert not any("secret" in path for path in asked), asked
 
 
 # --------------------------------------------------------------------------------------------------------------------
@@ -550,28 +624,24 @@ def test_progress_reaches_100_and_never_goes_back(made, tmp_path):
     assert counts[-1] == (4, 4)
 
 
+
 def test_cancel_stops_it_in_the_middle_of_a_file(made, tmp_path, monkeypatch):
     src, arc = made
     ctx = _ctx(tmp_path)
     monkeypatch.setattr(compare, "_CHUNK", 1024)
-    reads = 0
-
-    def on_progress(*_):
-        nonlocal reads
-        reads += 1
-
     monkeypatch.setattr(compare, "_PROGRESS_EVERY_S", 0.0)
-    cancel_after = threading.Event()
+    reads: list[int] = []
+    _spy_on_reads(monkeypatch, reads)
 
     def progress(stage, pct):
         if pct > 0:
             ctx.cancel.set()
-            cancel_after.set()
 
     ctx.progress_cb = progress
     with pytest.raises(StageError, match="cancelled"):
-        engine.compare_folder(arc, src, ctx, on_progress=on_progress)
-    assert cancel_after.is_set()
+        engine.compare_folder(arc, src, ctx)
+    # a.txt is first and is 24,000 bytes: 24 reads of 1,024. Stopping between files would have made all of them.
+    assert 1 <= len(reads) <= 3, f"it read {len(reads)} pieces before stopping: cancel is not checked inside a file"
     assert list(ctx.temp_dir.iterdir()) == []
 
 
@@ -702,3 +772,336 @@ def test_the_summary_is_one_plain_sentence(made, tmp_path):
     (src / "n2.txt").write_text("2", encoding="utf-8")
     text = engine.compare_folder(arc, src, _ctx(tmp_path)).summary()
     assert text == "1 file differs, 1 is missing from the folder, 2 are only in the folder."
+
+
+# --------------------------------------------------------------------------------------------------------------------
+# review, 2026-11-30: every way it could have said "identical" when it was not
+# --------------------------------------------------------------------------------------------------------------------
+
+def _ledger_for(top: str, count: int) -> dict[str, dict]:
+    return {f"{top}/f{i:04d}.txt": {"size": len(f"body {i}"), "sha256": hashlib.sha256(f"body {i}".encode()).hexdigest()}
+            for i in range(count)}
+
+
+def test_which_folder_is_never_decided_by_a_sample(tmp_path):
+    """1,000 archived files. The folder holds 800 of them directly, all changed, and a stale but complete copy in a
+    folder called Top. Looking at every fifth name found only the stale copy, read the folder as "holds Top", and
+    called the 800 changed files "not part of the archive": identical. Both readings find files, so it must ask."""
+    ledger = _ledger_for("Top", 1000)
+    folder = tmp_path / "F"
+    (folder / "Top").mkdir(parents=True)
+    for i in range(1000):
+        (folder / "Top" / f"f{i:04d}.txt").write_bytes(f"body {i}".encode())
+        if i % 5:                                       # never one of the names a 200-name sample looked at
+            (folder / f"f{i:04d}.txt").write_bytes(b"changed")
+    with pytest.raises(compare.AmbiguousFolderError):
+        compare.compare_ledger(ledger, [], folder)
+
+    as_parent = compare.compare_ledger(ledger, [], folder, layout=compare.PARENT)      # said outright, it may
+    assert as_parent.identical and as_parent.outside == 800
+
+
+def test_one_archived_name_beside_the_archived_folder_is_enough_to_ask(tmp_path):
+    ledger = _ledger_for("Top", 300)
+    folder = tmp_path / "F"
+    (folder / "Top").mkdir(parents=True)
+    for i in range(300):
+        (folder / "Top" / f"f{i:04d}.txt").write_bytes(f"body {i}".encode())
+    (folder / "f0207.txt").write_bytes(b"changed")
+    with pytest.raises(compare.AmbiguousFolderError):
+        compare.compare_ledger(ledger, [], folder)
+
+
+def test_a_folder_holding_a_folder_of_its_own_name_is_not_asked_about_needlessly(tmp_path):
+    """`foo/foo/…` is how every Python project looks. The folder that holds a `foo` is still plainly the archived one
+    when nothing of the archive is found by reading it the other way."""
+    src = tmp_path / "foo"
+    (src / "foo").mkdir(parents=True)
+    (src / "setup.py").write_text("setup " * 300, encoding="utf-8")
+    (src / "foo" / "__init__.py").write_text("init " * 300, encoding="utf-8")
+    arc = tmp_path / "foo.excmp"
+    engine.compress([src], arc, Profile.FAST, _ctx(tmp_path))
+    inside = engine.compare_folder(arc, src, _ctx(tmp_path))
+    assert inside.layout == compare.INSIDE and inside.identical
+    parent = engine.compare_folder(arc, tmp_path, _ctx(tmp_path))
+    assert parent.layout == compare.PARENT and parent.identical
+
+
+def _slow_file(folder: Path, size: int = 64 * 1024) -> tuple[Path, dict]:
+    body = bytes((i * 131 + 17) % 256 for i in range(size))
+    target = folder / "big.bin"
+    target.write_bytes(body)
+    return target, {f"{folder.name}/big.bin": {"size": size, "sha256": hashlib.sha256(body).hexdigest()}}
+
+
+def test_a_file_rewritten_while_it_is_read_is_not_called_the_same(tmp_path, monkeypatch):
+    """Its first byte is rewritten after the first piece has been hashed. The digest then matches the archive, and
+    the file on disk does not: it has to be reported as not compared, never as matching."""
+    from excmp import sharedread
+
+    folder = tmp_path / "proj"
+    folder.mkdir()
+    target, ledger = _slow_file(folder)
+    monkeypatch.setattr(compare, "_CHUNK", 4096)
+
+    def after(n):
+        if n == 2:
+            with open(target, "r+b") as writer:
+                writer.write(b"\xff")
+
+    _spy_on_reads(monkeypatch, [], after, how=sharedread.PLAIN)       # as where writers cannot be denied
+    result = compare.compare_ledger(ledger, [], folder)
+    assert result.same == 0, "a file that changed under the read was called the same"
+    entry = _by_name(result)["proj/big.bin"]
+    assert entry.status == compare.UNREADABLE and "changed while it was being read" in entry.detail
+    assert not result.complete and not result.identical and result.differences == 0
+
+
+@windows_only
+def test_nothing_can_write_to_a_file_while_it_is_being_read(tmp_path, monkeypatch):
+    """Where Windows allows it the file is opened with writers denied, so the question cannot even arise."""
+    folder = tmp_path / "proj"
+    folder.mkdir()
+    target, ledger = _slow_file(folder)
+    monkeypatch.setattr(compare, "_CHUNK", 4096)
+    refused: list[bool] = []
+
+    def after(n):
+        if n == 2:
+            try:
+                with open(target, "r+b") as writer:
+                    writer.write(b"\xff")
+                refused.append(False)
+            except PermissionError:
+                refused.append(True)
+
+    _spy_on_reads(monkeypatch, [], after)
+    result = compare.compare_ledger(ledger, [], folder)
+    assert refused == [True], "another program could write to the file in the middle of the read"
+    assert result.identical
+
+
+def test_a_file_somebody_has_open_for_writing_is_read_twice(tmp_path, monkeypatch):
+    """Writers cannot be denied when one is already there. Such a file is read twice, and a change between the two
+    reads is "changed while it was being read", as it is for the archiver."""
+    from excmp import sharedread
+
+    folder = tmp_path / "proj"
+    folder.mkdir()
+    target, ledger = _slow_file(folder)
+    monkeypatch.setattr(compare, "_CHUNK", 16 * 1024)
+    reads: list[int] = []
+
+    stamp = target.stat().st_mtime_ns
+
+    def after(n):
+        if n == 5:                                      # the first read (4 pieces and the empty one) is over
+            with open(target, "r+b") as writer:
+                writer.seek(100)
+                writer.write(b"\x00\x01")
+            os.utime(target, ns=(stamp, stamp))         # a writer that puts the date back: only the bytes tell
+
+    _spy_on_reads(monkeypatch, reads, after, how=sharedread.BUSY)
+    real_open = open
+
+    def also_spied(path, mode="r", *a, **k):
+        fh = real_open(path, mode, *a, **k)
+        return _Spy(fh, reads, None) if mode == "rb" and str(path).endswith("big.bin") else fh
+
+    monkeypatch.setattr(compare, "open", also_spied, raising=False)
+    result = compare.compare_ledger(ledger, [], folder)
+    assert len(reads) >= 10, "the file was not read a second time"
+    assert result.same == 0 and result.unreadable == 1
+    assert "changed while it was being read" in result.entries[0].detail
+
+
+@windows_only
+def test_a_name_windows_tells_apart_is_not_folded_into_another(tmp_path):
+    """`k.txt` and `\u212a.txt` (the Kelvin sign) are two files to NTFS, and one to `str.lower()`. A folder holding
+    only the Kelvin one does not hold the archive's `k.txt`."""
+    folder = tmp_path / "Top"
+    folder.mkdir()
+    body = b"which k is this " * 40
+    (folder / "\u212a.txt").write_bytes(body)
+    try:
+        (folder / "k.txt").write_bytes(body)
+        both = {p.name for p in folder.iterdir()} == {"\u212a.txt", "k.txt"}
+        (folder / "k.txt").unlink()
+    except OSError:
+        both = False
+    if not both:
+        pytest.skip("this file system does not hold k.txt and the Kelvin-sign name as two files")
+    ledger = {"Top/k.txt": {"size": len(body), "sha256": hashlib.sha256(body).hexdigest()}}
+    result = compare.compare_ledger(ledger, [], folder)
+    assert (result.same, result.missing, result.extra) == (0, 1, 1)
+    assert not result.identical and result.case_only == 0
+
+
+@windows_only
+def test_a_folder_renamed_only_by_capitals_still_matches_and_what_is_new_in_it_is_found(made, tmp_path):
+    """Seen from the folder that holds it: `photos` became `Photos`. Windows says they are one folder, so the files
+    match, and a file added inside it is still found (it was not walked at all when names were compared as text)."""
+    src, arc = made
+    src.rename(tmp_path / "PHOTOS")
+    renamed = tmp_path / "PHOTOS"
+    result = engine.compare_folder(arc, tmp_path, _ctx(tmp_path), layout=compare.PARENT)
+    assert (result.same, result.missing, result.extra) == (4, 0, 0)
+    assert any("capital" in note for note in result.notes)
+
+    (renamed / "sub" / "added.txt").write_text("new", encoding="utf-8")
+    result = engine.compare_folder(arc, tmp_path, _ctx(tmp_path), layout=compare.PARENT)
+    assert (result.same, result.extra) == (4, 1) and not result.identical
+
+
+@windows_only
+def test_a_subfolder_renamed_only_by_capitals_still_matches(made, tmp_path):
+    src, arc = made
+    (src / "sub").rename(src / "SUB")
+    result = engine.compare_folder(arc, src, _ctx(tmp_path))
+    assert (result.same, result.missing, result.extra) == (4, 0, 0)
+    assert result.case_only == 2
+
+
+@windows_only
+def test_an_empty_folder_renamed_only_by_capitals_is_neither_missing_nor_new(tmp_path):
+    src = _tree(tmp_path / "proj")
+    (src / "hollow").mkdir()
+    arc = tmp_path / "proj.excmp"
+    engine.compress([src], arc, Profile.FAST, _ctx(tmp_path))
+    (src / "hollow").rename(src / "Hollow")
+    result = engine.compare_folder(arc, src, _ctx(tmp_path))
+    assert (result.missing_dirs, result.extra_dirs) == (0, 0), result.entries
+    assert result.identical
+
+
+def test_links_are_told_from_the_file_system_not_from_a_python_3_12_method():
+    """`os.DirEntry.is_junction` arrived in Python 3.12; on 3.11 every comparison raised AttributeError."""
+    import inspect
+
+    assert "is_junction" not in inspect.getsource(compare)
+
+
+def test_an_archive_that_lists_no_files_is_not_identical_to_anything(tmp_path):
+    folder = tmp_path / "proj"
+    folder.mkdir()
+    with pytest.raises(ValueError, match="lists no files"):
+        compare.compare_ledger({}, [], folder)
+
+
+def test_the_archived_folder_itself_is_never_a_missing_empty_folder(tmp_path):
+    folder = tmp_path / "Top"
+    folder.mkdir()
+    (folder / "a.txt").write_bytes(b"x")
+    ledger = {"Top/a.txt": {"size": 1, "sha256": hashlib.sha256(b"x").hexdigest(), "mtime_ns": 1}}
+    result = compare.compare_ledger(ledger, ["Top"], folder, layout=compare.INSIDE)
+    assert result.missing_dirs == 0 and result.identical
+
+
+def test_an_archive_from_before_modified_times_and_empty_folders_were_recorded(tmp_path):
+    """A pre-K2 ledger: no `mtime_ns`, no list of empty folders. An empty folder in the tree then proves nothing, and
+    a changed file cannot be dated."""
+    folder = tmp_path / "old"
+    (folder / "hollow").mkdir(parents=True)
+    (folder / "a.txt").write_bytes(b"as archived")
+    (folder / "b.txt").write_bytes(b"edited since")
+    ledger = {"old/a.txt": {"size": 11, "sha256": hashlib.sha256(b"as archived").hexdigest()},
+              "old/b.txt": {"size": 12, "sha256": hashlib.sha256(b"the original").hexdigest()}}
+    result = compare.compare_ledger(ledger, [], folder)
+    assert (result.same, result.changed, result.extra_dirs, result.missing_dirs) == (1, 1, 0, 0)
+    assert _by_name(result)["old/b.txt"].newer == ""
+
+
+# -- the copy made to reach a split or protected archive's manifest ---------------------------------------------------
+
+def test_cancel_stops_the_joining_of_an_archive_in_parts(made, tmp_path, monkeypatch):
+    from excmp import volumes
+
+    src, arc = made
+    digests: dict[str, str] = {}
+    parts = volumes.split_file(arc, max(1, arc.stat().st_size // 3), digests)
+    volumes.write_parts_sidecar(parts, digests)
+    arc.unlink()
+    ctx = _ctx(tmp_path)
+    monkeypatch.setattr(volumes, "_COPY_CHUNK", 64)
+    real_update = hashlib.sha256
+    copied = []
+
+    class Counting:
+        def __init__(self):
+            self._h = real_update()
+
+        def update(self, block):
+            copied.append(len(block))
+            if len(copied) == 3:
+                ctx.cancel.set()                        # the user presses Stop a few blocks into the copy
+            self._h.update(block)
+
+        def hexdigest(self):
+            return self._h.hexdigest()
+
+    monkeypatch.setattr(volumes.hashlib, "sha256", Counting)
+    with pytest.raises(StageError, match="compare: cancelled"):
+        engine.compare_folder(parts[0], src, ctx)
+    assert len(copied) <= 4, f"the join copied {len(copied)} blocks after it was cancelled"
+    assert list(ctx.temp_dir.iterdir()) == [], "the half-joined copy was left behind"
+
+
+def test_cancel_stops_the_unlocking_of_a_protected_archive(tmp_path, monkeypatch):
+    pytest.importorskip("argon2")
+    from excmp import crypto
+
+    src = _tree(tmp_path / "photos")
+    arc = tmp_path / "locked.excmp"
+    engine.compress([src], arc, Profile.FAST, _ctx(tmp_path), password="correct horse")
+    ctx = _ctx(tmp_path)
+    real_derive = crypto._derive
+
+    def derive(*a, **k):
+        ctx.cancel.set()                                # Stop arrives while the key is being worked out
+        return real_derive(*a, **k)
+
+    monkeypatch.setattr(crypto, "_derive", derive)
+    wrote = []
+    real_aesgcm = crypto.AESGCM
+
+    class Watching:
+        def __init__(self, key):
+            self._real = real_aesgcm(key)
+
+        def decrypt(self, *a, **k):
+            wrote.append(1)
+            return self._real.decrypt(*a, **k)
+
+    monkeypatch.setattr(crypto, "AESGCM", Watching)
+    with pytest.raises(StageError, match="compare: cancelled"):
+        engine.compare_folder(arc, src, ctx, "correct horse")
+    assert wrote == [], "it went on to decrypt the archive after it was cancelled"
+    assert list(ctx.temp_dir.iterdir()) == [], "a decrypted copy was left behind"
+
+
+def test_a_wrong_password_leaves_nothing_behind(tmp_path):
+    pytest.importorskip("argon2")
+    src = _tree(tmp_path / "photos")
+    arc = tmp_path / "locked.excmp"
+    engine.compress([src], arc, Profile.FAST, _ctx(tmp_path), password="correct horse")
+    ctx = _ctx(tmp_path)
+    with pytest.raises(engine.EncryptedArchiveError):
+        engine.compare_folder(arc, src, ctx, "battery staple")
+    assert list(ctx.temp_dir.iterdir()) == []
+
+
+@windows_only
+def test_a_folder_too_unlike_the_archive_to_hold_back_is_still_never_identical(tmp_path, monkeypatch):
+    """Files under no archived name are held until the end, a bounded number of them. Past that they are reported as
+    met; an archived name that turns out to be one of those is still compared, and the answer is still "different"."""
+    folder = tmp_path / "t"
+    folder.mkdir()
+    body = b"the archived one"
+    for i in range(5):
+        (folder / f"x{i}.txt").write_bytes(b"not archived")
+    (folder / "zZ.txt").write_bytes(body)               # sorts last, and is the archive's zz.txt to Windows
+    monkeypatch.setattr(compare, "_HELD", 2)
+    ledger = {"t/zz.txt": {"size": len(body), "sha256": hashlib.sha256(body).hexdigest()}}
+    result = compare.compare_ledger(ledger, [], folder)
+    assert result.same == 1 and result.missing == 0
+    assert result.extra >= 5 and not result.identical

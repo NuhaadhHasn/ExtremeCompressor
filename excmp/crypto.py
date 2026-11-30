@@ -319,14 +319,24 @@ def needs_keyfile(src: Path) -> bool:
 
 
 def decrypt_file(src: Path, dst: Path, password: str,
-                 keyfile: Path | None = None) -> Path:
+                 keyfile: Path | None = None, *, cancel=None) -> Path:
     """Decrypt ``src`` to ``dst``.
 
     Raises :class:`WrongPasswordError` or :class:`CorruptArchiveError` — never
     both, and never a bare `InvalidTag`, because the caller has to be able to
     tell a person which of those two very different things happened. Nothing
     is left at ``dst`` on failure.
+
+    ``cancel`` (a ``threading.Event``, optional) is looked at once the key has
+    been derived and then between chunks: once set, ``dst`` is removed and
+    ``StageError("decrypt: cancelled")`` is raised. Callers that pass none get
+    what they always had.
     """
+    def stop_if_cancelled() -> None:
+        if cancel is not None and cancel.is_set():
+            from .stages.base import StageError
+            raise StageError("decrypt: cancelled")
+
     src, dst = Path(src), Path(dst)
     # Read enough for the larger of the two header layouts, then dispatch on
     # the version byte - format 1 has no flags field and so is shorter.
@@ -421,6 +431,7 @@ def decrypt_file(src: Path, dst: Path, password: str,
                 f"re-saved or re-downloaded copy will not do")
         raise WrongPasswordError("wrong password")
 
+    stop_if_cancelled()             # deriving the key is seconds long by design and cannot be interrupted
     aead = AESGCM(key)
     stride = chunk_size + TAG_BYTES
     dst.parent.mkdir(parents=True, exist_ok=True)
@@ -432,6 +443,7 @@ def decrypt_file(src: Path, dst: Path, password: str,
             if not block:
                 raise CorruptArchiveError(f"{src.name} contains no data")
             while True:
+                stop_if_cancelled()
                 nxt = fin.read(stride)
                 final = not nxt
                 try:

@@ -108,6 +108,24 @@ def frozen_gui(work: Path) -> None:
             subprocess.run(["taskkill", "/F", "/T", "/PID", str(p.pid)], capture_output=True)
 
 
+def program_metadata(path: Path) -> dict[str, str]:
+    """ProductName, ProductVersion, CompanyName and FileDescription of a built program, as Windows reports them."""
+    script = ("$v = (Get-Item -LiteralPath '%s').VersionInfo; "
+              "$v.ProductName + '|' + $v.ProductVersion + '|' + $v.CompanyName + '|' + $v.FileDescription") % str(path)
+    out = subprocess.run(["powershell", "-NoProfile", "-Command", script], capture_output=True, text=True).stdout.strip()
+    parts = [p.strip() for p in (out.split("|") + ["", "", "", ""])[:4]]     # the installer's fixed-width fields are space-padded
+    return dict(zip(("ProductName", "ProductVersion", "CompanyName", "FileDescription"), parts))
+
+
+def check_metadata(label: str, path: Path, version: str) -> None:
+    """Every program carries real version information: the product name, this release's version, who made it."""
+    meta = program_metadata(path)
+    check(f"{label} says what it is and who made it",
+          meta["ProductName"] == "ExtremeCompressor" and meta["CompanyName"] == "NuhaadhHasn" and bool(meta["FileDescription"]),
+          str(meta))
+    check(f"{label} carries this release's version ({version})", meta["ProductVersion"] == version, str(meta))
+
+
 def installer_round_trip(work: Path) -> None:
     print("3. the installer")
     setups = sorted(DIST.glob("ExtremeCompressor-*-setup.exe"))
@@ -127,6 +145,11 @@ def installer_round_trip(work: Path) -> None:
         check("silent per-user install", r.returncode == 0)
         names = {p.name for p in target.iterdir()} if target.exists() else set()
         check("the programs are there", {"ExtremeCompressor.exe", "excmp.exe", "unins000.exe"} <= names)
+        sys.path.insert(0, str(ROOT))
+        from excmp import __version__
+        for exe_name in ("ExtremeCompressor.exe", "excmp.exe"):
+            check_metadata(exe_name, target / exe_name, __version__)
+        check_metadata(setups[-1].name, setups[-1], __version__)
         check("the licence texts are there (LGPL asks for them)",
               {"LICENSE", "THIRD-PARTY-NOTICES.md"} <= names
               and (target / "licenses" / "LGPL-3.0.txt").is_file() and (target / "licenses" / "GPL-3.0.txt").is_file())

@@ -33,6 +33,14 @@ ArchitecturesInstallIn64BitMode=x64compatible
 UninstallDisplayIcon={app}\ExtremeCompressor.exe
 ; The wizard and the installer file itself (assets\app.ico is made from assets\app-icon.svg by packaging\make_icon.py).
 SetupIconFile=..\assets\app.ico
+; What Windows shows for the installer file itself (Properties, SmartScreen, a signing service's metadata check). Inno wants four
+; numbers in VersionInfoVersion; the strings match the programs it installs (packaging/exe_version_info.py).
+VersionInfoCompany=NuhaadhHasn
+VersionInfoProductName=ExtremeCompressor
+VersionInfoDescription=ExtremeCompressor setup
+VersionInfoCopyright=Copyright (c) 2026 Nuhaadh Hasan. MIT License
+VersionInfoVersion={#AppVersion}.0
+VersionInfoProductVersion={#AppVersion}
 
 [Tasks]
 Name: contextmenu; Description: "Add ""Compress with ExtremeCompressor"" to the Explorer right-click menu"; GroupDescription: "Explorer:"

@@ -76,6 +76,16 @@ def _analysis(script):
     return a
 
 
+def _version_files():
+    """The Windows version resource of each program, generated from the release version (see exe_version_info.py)."""
+    sys.path.insert(0, str(ROOT))
+    sys.path.insert(0, str(ROOT / "packaging"))
+    import exe_version_info
+    import excmp
+    return exe_version_info.write(excmp.__version__, ROOT / "build" / "version-info")
+
+
+VERSION_FILES = _version_files()
 a_gui = _analysis(ROOT / "run_gui.py")
 a_cli = _analysis(ROOT / "packaging" / "entry_cli.py")
 MERGE((a_gui, "ExtremeCompressor", "ExtremeCompressor"), (a_cli, "excmp", "excmp"))  # noqa: F821
@@ -84,13 +94,13 @@ pyz_gui = PYZ(a_gui.pure)  # noqa: F821
 exe_gui = EXE(  # noqa: F821
     pyz_gui, a_gui.scripts, [], exclude_binaries=True,
     name="ExtremeCompressor", console=False, upx=False,
-    icon=str(ROOT / "assets" / "app.ico"))
+    icon=str(ROOT / "assets" / "app.ico"), version=VERSION_FILES["window"])
 
 pyz_cli = PYZ(a_cli.pure)  # noqa: F821
 exe_cli = EXE(  # noqa: F821
     pyz_cli, a_cli.scripts, [], exclude_binaries=True,
     name="excmp", console=True, upx=False,
-    icon=str(ROOT / "assets" / "app.ico"))
+    icon=str(ROOT / "assets" / "app.ico"), version=VERSION_FILES["cli"])
 
 coll = COLLECT(  # noqa: F821
     exe_gui, a_gui.binaries, a_gui.datas,

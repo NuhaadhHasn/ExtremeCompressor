@@ -144,7 +144,16 @@ def test_the_empty_compress_page_needs_no_scrolling(window, qtbot, size,
 # with that note suppressed the page is exactly 447, identical to main. So
 # every pixel of the growth is the warning. Hiding a true warning to keep the
 # page short was rejected for the same reason B8 rejected hiding the ranges.
-POPULATED_PAGE_MEASURED = 504
+#
+# 2026-11-30 moved it to 510, for the line under the rows that says why the
+# suggested profile is suggested. That reason was a tooltip and nothing else,
+# and the owner's UI audit asked for it on screen. Measured both ways on this
+# fixture, same machine, same minute: 472 without the line (the 504 ceiling
+# had 32px of slack by then) and 510 with it. On screen the line is one row of
+# text, +21px (page 447 -> 468 at 910x512); the hint says +38 because a
+# word-wrapped label's size hint assumes a narrower width than it is given.
+# The line is hidden, and costs nothing, while there is no suggestion.
+POPULATED_PAGE_MEASURED = 510
 POPULATED_PAGE_TARGET = 300       # research/23 §2.4
 
 

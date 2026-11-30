@@ -376,18 +376,25 @@ def test_no_emoji_glyph_reaches_the_chooser_labels(populated):
         assert not any(ch in row._name.text() for ch in "⚡🔥🌙"), row._name.text()
 
 
-def test_a_clipped_caveat_ends_in_an_ellipsis_not_mid_word(populated, qtbot):
+def test_a_clipped_cell_ends_in_an_ellipsis_not_mid_word(populated, qtbot):
     """"zpaqfranz missing - runs as E:" read as a rendering bug. Truncation
-    has to look like truncation, and the full sentence stays reachable."""
-    from gui.widgets.compare_table import _ElidingLabel
+    has to look like truncation, and the full sentence stays reachable.
 
+    2026-11-30: the missing-tool note itself no longer truncates at all, it
+    wraps (tests/test_gui_ui_polish.py). The tool chain above it is the cell
+    that can still be cut, so this pins the ellipsis there; and where a tool
+    really is missing on the machine running this, that the note is whole.
+    """
     insane = next(r for r in populated.compare_table.rows()
                   if r.profile is Profile.INSANE)
-    subs = [w for w in insane.findChildren(_ElidingLabel) if "zpaqfranz" in w._full]
-    assert subs, "the missing-tool caveat vanished"
-    label = subs[0]
-    label.setFixedWidth(80)
+    label = insane.chain_label
+    label.setFixedWidth(40)
     label.grab()                      # force a paint at the narrow width
     assert label.text().endswith("…"), label.text()
     assert label.toolTip() == label._full
     assert "zpaqfranz" in insane.accessibleName()
+
+    note = insane.caveat_label
+    if note is not None:
+        assert note.wordWrap() and "…" not in note.text()
+        assert note.text() in insane.toolTip()

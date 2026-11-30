@@ -19,11 +19,16 @@ files") — it never blanks, because it is now the only place a profile can be
 picked. Numbers arrive pre-formatted from ``gui.suggest.profile_comparison``;
 no estimation, rounding or prose decisions live in this file. Selection is
 carried by text (a filled/empty radio glyph), never by colour alone.
+
+Under the rows sits one line of prose, ``reason_line``: why the suggested row
+is suggested (it used to be that row's tooltip and nothing else), led by "Using
+Fast, which you picked last time ..." while the window has pre-selected a past
+choice. The sentence comes from ``gui.suggest.suggestion_line``.
 """
 
 from __future__ import annotations
 
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import QSize, Qt, Signal
 from PySide6.QtWidgets import (QFrame, QHBoxLayout, QLabel, QPushButton,
                                QSizePolicy, QVBoxLayout, QWidget)
 
@@ -31,21 +36,29 @@ from excmp.planner import Profile
 from excmp.tools import ToolInfo
 
 from ..icons import preset_icon
-from ..suggest import ComparisonRow, comparison_caption
+from ..suggest import ComparisonRow, comparison_caption, suggestion_line
 from ..theme import CARD_MARGINS, GAP_INTRA, GAP_TIGHT, repolish, tokens
 
 # (header, stretch). Shared by the header strip and every row, which is what
 # keeps the columns lined up without a grid.
+#
+# The weights were 3/3/3/2/3/2. They are the same proportions on a finer
+# scale, with one change: Peak RAM is 12 where the old scale would say 9.3.
+# The name column now has a floor (CompareTable._fit_name_column), and at
+# narrow widths the other five pay for it. The first attempt at that fix (a
+# heavier name column) cut "90.3 MB – 111.0 MB" to "90.3 MB – 111.0 …" in a
+# 1,001 px window, so the RAM column gets a little more. Rendered at 1,001
+# and 1,300 px with these weights: every number on the fixture is whole.
 _COLUMNS: tuple[tuple[str, int], ...] = (
-    ("Profile", 3),
-    ("What runs", 3),
-    ("Estimated size", 3),
-    ("Saved", 2),      # 1 clipped "51% or better" - the honesty wording
-    ("Estimated time", 3),
+    ("Profile", 14),
+    ("What runs", 14),
+    ("Estimated size", 14),
+    ("Saved", 10),     # 1 of the old 16 clipped "51% or better" - the honesty wording
+    ("Estimated time", 14),
     # Nobody else shows this before the job starts except 7-Zip's own Add
     # dialog, and on a 16 GB two-core target it is the number that decides
     # whether a profile is usable at all (doc 19 section 3).
-    ("Peak RAM", 2),
+    ("Peak RAM", 12),
 )
 
 # U+25CF / U+25CB - in every Windows UI font, so never tofu.
@@ -98,9 +111,61 @@ class _ElidingLabel(QLabel):
         super().paintEvent(event)
 
 
+class _WrappingNote(QLabel):
+    """A cell's second line that wraps instead of being cut.
+
+    For the missing-tool note ("zpaqfranz missing — runs as Extreme"): it says
+    what a profile will really do on this machine, and below a 1,300 px window
+    its column was too narrow for it, so it was cut to "zpaqfranz missing — …".
+
+    A plain word-wrapped QLabel cannot be used in a cell (see _ElidingLabel):
+    its *minimum* height is the height it would need at its narrowest, and the
+    scrolling page is sized by minimums. This one asks for a single line as
+    its hint and its minimum, and gives the layout its real height for the
+    width it is handed, so a row grows by a line only where the note really
+    wraps, and only while it does.
+    """
+
+    def __init__(self, text: str, parent: QWidget | None = None) -> None:
+        super().__init__(text, parent)
+        self._full = text           # same attribute the eliding labels expose
+        self.setWordWrap(True)
+        self.setTextFormat(Qt.TextFormat.PlainText)
+        self.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
+        self.setToolTip(text)
+
+    def _one_line(self) -> int:
+        return self.fontMetrics().lineSpacing()
+
+    def sizeHint(self) -> QSize:            # noqa: N802 - Qt naming
+        return QSize(self.fontMetrics().horizontalAdvance(self._full) + 2,
+                     self._one_line())
+
+    def minimumSizeHint(self) -> QSize:     # noqa: N802 - Qt naming
+        return QSize(0, self._one_line())
+
+    def hasHeightForWidth(self) -> bool:    # noqa: N802 - Qt naming
+        return True
+
+    def heightForWidth(self, width: int) -> int:    # noqa: N802 - Qt naming
+        flags = int(Qt.TextFlag.TextWordWrap) | int(Qt.AlignmentFlag.AlignLeft)
+        box = self.fontMetrics().boundingRect(0, 0, max(1, width), 10_000,
+                                              flags, self._full)
+        return max(self._one_line(), box.height())
+
+
 def _cell(text: str, sub: str = "", parent: QWidget | None = None,
-          bold: bool = False, tone: str = "") -> QWidget:
-    """A two-line cell: the value, and underneath it the range or the caveat."""
+          bold: bool = False, tone: str = "", quiet: bool = False,
+          sub_tone: str = "", wrap_sub: bool = False) -> QWidget:
+    """A two-line cell: the value, and underneath it the range or the caveat.
+
+    ``quiet`` paints the value in the muted secondary style (the "What runs"
+    column: worth having, not worth the same ink as the size and the time).
+    ``sub_tone`` tones the second line on its own, so a warning can sit under
+    a quiet value, and ``wrap_sub`` lets that line wrap instead of being cut
+    (the missing-tool note). The two labels are left on the holder as
+    ``main_label`` and ``sub_label`` (None without a second line).
+    """
     holder = QWidget(parent)
     holder.setObjectName("Plain")
     holder.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
@@ -109,17 +174,25 @@ def _cell(text: str, sub: str = "", parent: QWidget | None = None,
     box.setSpacing(1)
 
     main = _ElidingLabel(text, holder)
+    if quiet:
+        main.setObjectName("CellQuiet")
     if bold:
         main.setStyleSheet("font-weight: 600;")
     if tone:
         main.setProperty("tone", tone)
         repolish(main)
     box.addWidget(main)
+    holder.main_label = main
+    holder.sub_label = None
 
     if sub:
-        note = _ElidingLabel(sub, holder)
+        note = (_WrappingNote if wrap_sub else _ElidingLabel)(sub, holder)
         note.setObjectName("CellSub")
+        if sub_tone:
+            note.setProperty("tone", sub_tone)
+            repolish(note)
         box.addWidget(note)
+        holder.sub_label = note
     holder.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Minimum)
     return holder
 
@@ -168,7 +241,12 @@ class ProfileRow(QFrame):
         line.setSpacing(14)
 
         name = self.tr("%s (suggested)") % row.title if row.recommended else row.title
-        self._name = QLabel(f"{_RADIO_OFF}  {name}", values)
+        # Kept apart from the label's text: an eliding label's text() is
+        # whatever fitted at the last paint, and set_selected() rebuilds from
+        # this. Eliding is the safety net below the widths the column was
+        # sized for - "Extreme (sugg…" reads as a cut, "(suggeste" as a bug.
+        self._name_base = name
+        self._name = _ElidingLabel(f"{_RADIO_OFF}  {name}", values)
         self._name.setStyleSheet("font-weight: 600;")
         if row.recommended:
             self._name.setProperty("tone", "ok")
@@ -188,6 +266,7 @@ class ProfileRow(QFrame):
         nbox.addWidget(self.glyph)
         nbox.addWidget(self._name)
         name_holder.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Minimum)
+        self._name_holder = name_holder
         self.retint(theme)
 
         if row.size_text:
@@ -204,9 +283,15 @@ class ProfileRow(QFrame):
             # than once per row.
             size_main = row.measured_size_text or row.size_text
             size_sub = row.measured_note if row.measured_size_text else row.size_range
+            # The tools in order are secondary to the three numbers, so they
+            # are painted muted. The missing-tool note under them is what has
+            # to be seen, so IT is the orange line - it used to be the other
+            # way round, an orange chain over a grey note.
+            chain_cell = _cell(row.chain, row.caveat, values, quiet=True,
+                               sub_tone="warn", wrap_sub=True)
             cells = (
                 name_holder,
-                _cell(row.chain, row.caveat, values, tone="warn" if row.caveat else ""),
+                chain_cell,
                 _cell(size_main, size_sub, values,
                       bold=bool(row.measured_size_text)),
                 _cell(saved_main, row.measured_note, values,
@@ -216,15 +301,28 @@ class ProfileRow(QFrame):
                 _cell(row.ram_text or "—", row.ram_range, values),
             )
             for cell, (_header, stretch) in zip(cells, _COLUMNS):
-                line.addWidget(cell, stretch)
+                if cell in (name_holder, chain_cell):
+                    line.addWidget(cell, stretch)
+                else:
+                    # Centred at their own height: when the missing-tool note
+                    # wraps, the row is a line taller than these cells, and a
+                    # cell stretched to the row pulls its value and its range
+                    # apart. (Not the chain cell: it is the one that grows.)
+                    line.addWidget(cell, stretch, Qt.AlignmentFlag.AlignVCenter)
         else:
             # Placeholder mode (before analysis): no numbers exist, so the
             # blurb spans their columns on ONE line - four wrapped blurbs used
             # to cost the empty state 190px it does not have at 125% scaling.
             line.addWidget(name_holder, _COLUMNS[0][1])
-            blurb = _cell(row.chain, row.caveat, values,
-                          tone="warn" if row.caveat else "")
-            line.addWidget(blurb, sum(stretch for _h, stretch in _COLUMNS[1:]))
+            # Not quiet here: before analysis the blurb is the only thing the
+            # row says. Only the missing-tool note under it is toned.
+            chain_cell = _cell(row.chain, row.caveat, values, sub_tone="warn",
+                               wrap_sub=True)
+            line.addWidget(chain_cell, sum(stretch for _h, stretch in _COLUMNS[1:]))
+        #: The "What runs" text (the blurb, before analysis) and the
+        #: missing-tool note under it, or None when no tool is missing.
+        self.chain_label: _ElidingLabel = chain_cell.main_label
+        self.caveat_label: _WrappingNote | None = chain_cell.sub_label
         stack.addWidget(values)
 
         # The warning goes on its own full-width line, never inside a column -
@@ -274,7 +372,14 @@ class ProfileRow(QFrame):
         self._spoken = spoken
         self.setAccessibleName(spoken)
         self.setAccessibleDescription(spoken)
-        self.setToolTip(row.reason or row.note or row.caveat)
+        # The reason is on screen too now (the line under the rows); the
+        # tooltip stays for people who hover. The missing-tool note is added
+        # because its cell can cut it short at narrow widths, and a row that
+        # also had a reason then had no way to show the rest of it.
+        tip = row.reason or row.note
+        if row.caveat and row.caveat != tip:
+            tip = f"{tip}\n{row.caveat}" if tip else row.caveat
+        self.setToolTip(tip)
 
     def retint(self, theme: str) -> None:
         """Re-colour the glyph for a palette. An emoji could never do this -
@@ -282,6 +387,22 @@ class ProfileRow(QFrame):
         color = _glyph_color(self._recommended, theme)
         self.glyph.setPixmap(
             preset_icon(self.profile.value, color, 18).pixmap(18, 18))
+
+    def name_width(self) -> int:
+        """What the icon and the full name need, in pixels. The font comes
+        from the stylesheet, so it is only right once the label is polished."""
+        self._name.ensurePolished()
+        metrics = self._name.fontMetrics()
+        # Either radio glyph: the two are not the same width in every font,
+        # and selecting a row must not be what clips its name.
+        text = max(metrics.horizontalAdvance(f"{glyph}  {self._name_base}")
+                   for glyph in (_RADIO_ON, _RADIO_OFF))
+        return self.glyph.width() + self._name_holder.layout().spacing() + text + 2
+
+    def set_name_column(self, width: int) -> None:
+        """Floor for the first column. Every row and the header get the same
+        one, which is what keeps the columns lined up."""
+        self._name_holder.setMinimumWidth(width)
 
     def shows_range(self) -> bool:
         """True when the estimate is a span rather than a single number - the
@@ -299,8 +420,7 @@ class ProfileRow(QFrame):
         colour is the second signal, never the only one."""
         self._selected = selected
         glyph = _RADIO_ON if selected else _RADIO_OFF
-        base = self._name.text().split("  ", 1)[1]
-        self._name.setText(f"{glyph}  {base}")
+        self._name.setText(f"{glyph}  {self._name_base}")
         self.setProperty("selected", "true" if selected else "false")
         repolish(self)
         prefix = self.tr("Selected. ") if selected else ""
@@ -338,6 +458,11 @@ class CompareTable(QFrame):
         self._tools: dict[str, ToolInfo | None] = {}
         self._estimated = False
         self._theme = "dark"
+        self._row_data: list[ComparisonRow] = []
+        # J5: the sentence saying a past choice was pre-selected, and the
+        # profile it is about. Shown only while that profile is the selection.
+        self._note_profile: Profile | None = None
+        self._note_text = ""
 
         self._column = QVBoxLayout(self)
         self._column.setContentsMargins(*CARD_MARGINS)
@@ -398,6 +523,19 @@ class CompareTable(QFrame):
         self._column.addWidget(self._head)
 
         self._rows: list[ProfileRow] = []
+        # Why the suggested row is suggested, in words, on screen. It was the
+        # row's tooltip and nothing else: a hover-only answer to the first
+        # question the green row raises. Under the rows rather than inside the
+        # suggested one, so it also has room for "Using Fast, which you picked
+        # last time" (which is about the SELECTED row) and so no row grows
+        # past its measured height. Hidden while it has nothing to say.
+        self.reason_line = QLabel("", self)
+        self.reason_line.setObjectName("Subtitle")
+        self.reason_line.setWordWrap(True)
+        self.reason_line.setTextFormat(Qt.TextFormat.PlainText)
+        self.reason_line.setVisible(False)
+        self._column.addWidget(self.reason_line)
+
         self._footnote = QLabel(
             self.tr("Measured from samples of your files, not from a lookup table. "
                     "The ranges are the honest answer — the exact ratio is only "
@@ -426,6 +564,7 @@ class CompareTable(QFrame):
         self._current = profile
         for row in self._rows:
             row.set_selected(row.profile is profile)
+        self._refresh_reason()
         if emit and changed:
             self.profileChanged.emit(profile)
 
@@ -440,6 +579,32 @@ class CompareTable(QFrame):
         # exists so the analysis handler can move the selection onto it —
         # emitting, because the plan shown was made against the OLD selection.
         self.select(profile, emit=True)
+
+    def set_selection_note(self, profile: Profile | None, text: str = "") -> None:
+        """Say why ``profile`` is selected when it is not the suggestion.
+
+        The window calls this when it pre-selects what was picked last time
+        (J5). The sentence leads the reason line while ``profile`` stays
+        selected, and is dropped for good the moment a row is clicked: after
+        that the selection is the owner's, not the app's. ``None`` clears it.
+        """
+        self._note_profile = profile if text else None
+        self._note_text = text if profile is not None else ""
+        self._refresh_reason()
+
+    def _refresh_reason(self) -> None:
+        """Repaint the line under the rows from what is true right now."""
+        text = ""
+        if self._estimated:
+            noted = self._note_text if self._note_profile is self._current else ""
+            text = suggestion_line(self._row_data, remembered=noted)
+        self.reason_line.setText(text)
+        # Set explicitly, so the accessible text is this sentence and never a
+        # leftover; and the chooser describes itself with it. (The suggested
+        # row's own spoken sentence still ends with its reason, as before.)
+        self.reason_line.setAccessibleName(text)
+        self.setAccessibleDescription(text)
+        self.reason_line.setVisible(bool(text))
 
     @property
     def cards(self) -> dict[Profile, ProfileRow]:
@@ -473,6 +638,7 @@ class CompareTable(QFrame):
             caption = ""
         self._caption.setText(caption)
         self._caption.setVisible(bool(caption))
+        self._row_data = list(rows)
         self._rebuild(rows)
 
     def rows(self) -> list[ProfileRow]:
@@ -501,6 +667,10 @@ class CompareTable(QFrame):
                 size_text="", size_range="", saved_text="",
                 time_text="", time_range="", caveat=caveat,
             ))
+        # Nothing is suggested before there are files, and a remembered
+        # choice belongs to the files it was offered for.
+        self._row_data = []
+        self._note_profile, self._note_text = None, ""
         self._rebuild(placeholder_rows)
 
     def _set_headers(self, measured: bool) -> None:
@@ -526,12 +696,14 @@ class CompareTable(QFrame):
             widget.deleteLater()
         self._rows.clear()
 
-        footnote_at = self._column.indexOf(self._footnote)
+        rows_end = self._column.indexOf(self.reason_line)
         for offset, row in enumerate(rows):
             widget = ProfileRow(row, self, self._theme)
             widget.clicked.connect(self._on_row_clicked)
-            self._column.insertWidget(footnote_at + offset, widget)
+            self._column.insertWidget(rows_end + offset, widget)
             self._rows.append(widget)
+        self._fit_name_column()
+        self._refresh_reason()
         self._footnote.setVisible(self._estimated and self.info_toggle.isChecked())
         self.info_toggle.setVisible(self._estimated)
         # Column headers describe the estimate columns; in placeholder mode
@@ -544,6 +716,27 @@ class CompareTable(QFrame):
         # tab order routed through them - the window re-applies it on this.
         self.rowsRebuilt.emit()
 
+    def _fit_name_column(self) -> None:
+        """Never let the name column be narrower than its longest name.
+
+        The six columns share the width by weight alone, so at a 900 px window
+        the first one was 146 px and the bold "Extreme (suggested)" beside its
+        icon was sliced to "Extreme (suggeste". A share is still what the
+        column gets when there is room; this is only its floor. The header's
+        first cell takes the same floor, or its labels would drift off their
+        columns (B23).
+        """
+        width = max((row.name_width() for row in self._rows), default=0)
+        for row in self._rows:
+            row.set_name_column(width)
+        self.info_toggle.setMinimumWidth(max(1, width))
+
+    def showEvent(self, event) -> None:        # noqa: N802 - Qt naming
+        # The rows are first built before the window's stylesheet is applied,
+        # and the stylesheet is what sets the font the floor is measured in.
+        super().showEvent(event)
+        self._fit_name_column()
+
     def retint(self, theme: str) -> None:
         """Called by the window on every theme toggle (W2-5)."""
         self._theme = theme
@@ -552,5 +745,8 @@ class CompareTable(QFrame):
 
     def _on_row_clicked(self, profile: object) -> None:
         if isinstance(profile, Profile):
+            # From here the selection is the owner's own, so "Using Fast,
+            # which you picked last time" stops being what is happening.
+            self._note_profile, self._note_text = None, ""
             self.profileChosen.emit(profile)
             self.select(profile, emit=True)

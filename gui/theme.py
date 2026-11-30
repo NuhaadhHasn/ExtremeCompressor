@@ -133,6 +133,14 @@ QLabel#Subtitle { font-size: 10pt; color: $muted; }
 /* Chooser cell sub-lines (ranges, caveats). 9pt is the caption step and the
    12px legibility floor - regular weight, never lighter. */
 QLabel#CellSub  { font-size: 9pt; color: $muted; }
+/* The chooser's "What runs" value: the tools are secondary to the size, the
+   saving and the time, so they get the caption step and the muted colour.
+   $muted is AA on every surface; 9pt is the floor, never smaller. The smaller
+   step also lets "tar → Precomp → zpaqfranz" fit a 1,000 px window. */
+QLabel#CellQuiet { font-size: 9pt; color: $muted; }
+/* Section headings inside a panel (Advanced). */
+QLabel#SectionHead { color: $muted; font-weight: 600; }
+QGroupBox#Section { background: transparent; border: none; margin: 0; padding: 0; }
 QLabel#Muted    { color: $muted; }
 QLabel#Mono {
     font-family: "Cascadia Mono", Consolas, monospace;

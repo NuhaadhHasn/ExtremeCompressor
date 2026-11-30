@@ -13,9 +13,9 @@ import os
 from pathlib import Path
 
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QFileDialog, QFrame,
-                               QHBoxLayout,
-                               QGridLayout, QLabel, QLineEdit, QPushButton,
-                               QSpinBox, QToolButton, QWidget)
+                               QGridLayout, QGroupBox, QHBoxLayout, QLabel,
+                               QLineEdit, QPushButton, QSpinBox, QToolButton,
+                               QVBoxLayout, QWidget)
 
 from excmp.planner import Profile
 
@@ -23,7 +23,7 @@ from excmp.ram import (MIB, dict_choices as _dict_choices, fmt_dict,
                        lzma2_compress_ram, lzma2_decompress_ram)
 
 from ..format import fmt_size
-from ..theme import CARD_MARGINS
+from ..theme import CARD_MARGINS, GAP_BLOCK, GAP_INTRA, GUTTER
 
 
 def _parse_dict(text: str) -> int:
@@ -63,11 +63,6 @@ class AdvancedPanel(QFrame):
         self.setObjectName("Card")
         self.setVisible(False)
 
-        grid = QGridLayout(self)
-        grid.setContentsMargins(*CARD_MARGINS)
-        grid.setHorizontalSpacing(12)
-        grid.setVerticalSpacing(10)
-
         from excmp.ram import physical_cores
         #: The Settings tab's thread count, wired in by MainWindow: the job
         #: runs `this panel or Settings`, so the RAM note has to as well.
@@ -96,6 +91,7 @@ class AdvancedPanel(QFrame):
         temp_browse = QPushButton(self.tr("Browse…"), self)
         temp_browse.setAccessibleDescription(self.tr("Choose the temporary directory"))
         temp_browse.clicked.connect(self._pick_temp)
+        self._temp_browse = temp_browse
 
         # The level/dictionary knobs (research/23 section 5). Both default to
         # "profile decides" so the common path is unchanged; the dictionary
@@ -210,46 +206,134 @@ class AdvancedPanel(QFrame):
         out_browse = QPushButton(self.tr("Browse…"), self)
         out_browse.setAccessibleDescription(self.tr("Choose the output folder"))
         out_browse.clicked.connect(self._pick_output)
+        self._out_browse = out_browse
 
         # Notifications and the tray moved to Settings in wave 3c. Advanced is
         # for *per-job overrides* - threads, temp folder, where this archive
         # goes. "Do you want a toast when jobs finish" is an app preference and
         # was being asked in two places, only one of which was remembered.
 
-        grid.addWidget(QLabel(self.tr("Threads"), self), 0, 0)
-        grid.addWidget(self.threads, 0, 1, 1, 2)
-        grid.addWidget(QLabel(self.tr("Temp folder"), self), 1, 0)
-        grid.addWidget(self.temp_dir, 1, 1)
-        grid.addWidget(temp_browse, 1, 2)
-        grid.addWidget(QLabel(self.tr("Output folder"), self), 2, 0)
-        grid.addWidget(self.output_dir, 2, 1)
-        grid.addWidget(out_browse, 2, 2)
-        grid.addWidget(QLabel(self.tr("Level"), self), 3, 0)
-        grid.addWidget(self.level, 3, 1, 1, 2)
-        grid.addWidget(QLabel(self.tr("Dictionary"), self), 4, 0)
-        grid.addWidget(self.dict_size, 4, 1, 1, 2)
-        grid.addWidget(QLabel(self.tr("Parameters"), self), 5, 0)
-        grid.addWidget(self.params, 5, 1, 1, 2)
-        grid.addWidget(self.ram_note, 6, 1, 1, 2)
-        grid.addWidget(QLabel(self.tr("Format"), self), 7, 0)
-        grid.addWidget(self.format_box, 7, 1, 1, 2)
-        grid.addWidget(QLabel(self.tr("Password"), self), 8, 0)
-        pw_row = QHBoxLayout()
-        pw_row.setContentsMargins(0, 0, 0, 0)
-        pw_row.setSpacing(8)
-        pw_row.addWidget(self.password)
-        pw_row.addWidget(self.password_confirm)
-        grid.addLayout(pw_row, 8, 1, 1, 2)
-        grid.addWidget(self.protect_note, 9, 1, 1, 2)
-        grid.addWidget(QLabel(self.tr("Recovery"), self), 10, 0)
-        grid.addWidget(self.recovery, 10, 1, 1, 2)
-        grid.addWidget(QLabel(self.tr("Split into"), self), 11, 0)
-        grid.addWidget(self.split, 11, 1, 1, 2)
+        # Four labelled sections in two columns. The panel used to be one
+        # flat list of twelve rows: nothing said which rows went together, and
+        # it stood 506 px tall, which made a 721 px window 940 px tall when it
+        # opened. It is 324 px now (349 with both notes showing) and the same
+        # window becomes 758. That is still 30 px more than a 1366x768 screen
+        # has; the rest of the window's minimum comes from the tab pages. The
+        # controls are the same objects under the same attribute and
+        # accessible names; only where they sit changed.
+        #
+        # The two notes are hidden while empty. Each used to hold a blank row
+        # open in the list.
+        self.ram_note.setVisible(False)
+        self.protect_note.setVisible(False)
+
+        #: title -> its group box, in reading order (down the left column,
+        #: then down the right).
+        self.sections: dict[str, QGroupBox] = {}
+        self._field_labels: list[QLabel] = []
+        self._grids: list[QGridLayout] = []
+
+        speed = self._section(self.tr("Speed and memory"))
+        self._field(speed, self.tr("Threads"), self.threads)
+        self._field(speed, self.tr("Level"), self.level)
+        self._field(speed, self.tr("Dictionary"), self.dict_size)
+        speed.addWidget(self.ram_note, speed.rowCount(), 1, 1, 2)
+        self._field(speed, self.tr("Parameters"), self.params)
+
+        places = self._section(self.tr("Where files go"))
+        self._field(places, self.tr("Output folder"), self.output_dir, out_browse)
+        self._field(places, self.tr("Temp folder"), self.temp_dir, temp_browse)
+
+        shape = self._section(self.tr("Format and parts"))
+        self._field(shape, self.tr("Format"), self.format_box)
+        self._field(shape, self.tr("Split into"), self.split)
+
+        # The password and its confirmation are stacked, not side by side: in
+        # a half-width column the first field's placeholder ("empty for none -
+        # if set, there is no recovery") is the only warning on screen before
+        # anything is typed (F5), and two fields on one line clipped it.
+        protect = self._section(self.tr("Password and repair"))
+        self._field(protect, self.tr("Password"), self.password)
+        self._field(protect, "", self.password_confirm)
+        protect.addWidget(self.protect_note, protect.rowCount(), 1, 1, 2)
+        self._field(protect, self.tr("Recovery"), self.recovery)
+
+        columns = QHBoxLayout(self)
+        columns.setContentsMargins(*CARD_MARGINS)
+        columns.setSpacing(GUTTER + GAP_INTRA)
+        titles = list(self.sections)
+        for column_titles in (titles[:2], titles[2:]):
+            column = QVBoxLayout()
+            column.setContentsMargins(0, 0, 0, 0)
+            column.setSpacing(GAP_BLOCK)
+            for title in column_titles:
+                column.addWidget(self.sections[title])
+            column.addStretch(1)
+            columns.addLayout(column, 1)
+
+        # Tab follows the reading order above. Qt's default is the order the
+        # widgets were created in, which is the old flat list's.
+        chain = self.tab_chain()
+        for first, second in zip(chain, chain[1:]):
+            QWidget.setTabOrder(first, second)
+
+    def _section(self, title: str) -> QGridLayout:
+        """A labelled group of rows. A QGroupBox, so the accessibility layer
+        is handed a real group with the heading as its name (pinned in
+        tests/test_gui_ui_polish.py; not yet tried with a screen reader). The
+        visible heading is our own label, because a styled group-box title
+        cannot be laid out on the grid."""
+        box = QGroupBox(self)
+        box.setObjectName("Section")
+        box.setFlat(True)
+        box.setAccessibleName(title)
+        grid = QGridLayout(box)
+        grid.setContentsMargins(0, 0, 0, 0)
+        grid.setHorizontalSpacing(GAP_BLOCK)
+        grid.setVerticalSpacing(GAP_INTRA)
         grid.setColumnStretch(1, 1)
+        head = QLabel(title, box)
+        head.setObjectName("SectionHead")
+        grid.addWidget(head, 0, 0, 1, 3)
+        self.sections[title] = box
+        self._grids.append(grid)
+        return grid
+
+    def _field(self, grid: QGridLayout, label: str, control: QWidget,
+               button: QWidget | None = None) -> None:
+        """One row: the label, the control, and a Browse button if it has one."""
+        row = grid.rowCount()
+        name = QLabel(label, grid.parentWidget())
+        grid.addWidget(name, row, 0)
+        self._field_labels.append(name)
+        if button is None:
+            grid.addWidget(control, row, 1, 1, 2)
+        else:
+            grid.addWidget(control, row, 1)
+            grid.addWidget(button, row, 2)
+
+    def tab_chain(self) -> list[QWidget]:
+        """Every control Tab stops on, in reading order. The window splices
+        this between the Advanced button and the buttons after it."""
+        return [self.threads, self.level, self.dict_size, self.params,
+                self.output_dir, self._out_browse, self.temp_dir, self._temp_browse,
+                self.format_box, self.split,
+                self.password, self.password_confirm, self.recovery]
+
+    def showEvent(self, event) -> None:        # noqa: N802 - Qt naming
+        """Give every section the same label column, so the fields line up
+        down each column. Done here, not in the constructor: the stylesheet's
+        font is only applied once the widget is polished."""
+        super().showEvent(event)
+        width = max((label.sizeHint().width() for label in self._field_labels),
+                    default=0)
+        for grid in self._grids:
+            grid.setColumnMinimumWidth(0, width)
 
     def _show_ram(self) -> None:
         """Say what the current dictionary will cost before the job starts."""
         chosen = self.dict_size.currentData() or ""
+        self.ram_note.setVisible(bool(chosen))
         if not chosen:
             self.ram_note.setText("")
             return
@@ -276,6 +360,7 @@ class AdvancedPanel(QFrame):
         label.
         """
         first = self.password.text()
+        self.protect_note.setVisible(bool(first))
         if not first:
             self.protect_note.setText("")
             return
@@ -309,6 +394,7 @@ class AdvancedPanel(QFrame):
         self.password.clear()
         self.password_confirm.clear()
         self.protect_note.setText("")
+        self.protect_note.setVisible(False)
 
     def recovery_percent(self) -> int | None:
         return self.recovery.currentData()

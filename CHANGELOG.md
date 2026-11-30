@@ -14,6 +14,33 @@ it.
 
 ## [Unreleased]
 
+### Changed
+
+- **The reason for the suggested profile is on screen (2026-11-30).** It was only the green row's tooltip, so a keyboard user,
+  a touch user and a screenshot never had it. A line under the profile table now says it ("Why Extreme is suggested: ..."),
+  with the same sentence the app already made. It stays when another row is picked, is hidden before there are files, and is
+  what a screen reader hears as the table's description. The tooltip is kept.
+- **"What runs" is quieter.** The tools in order are now smaller grey text beside the size, the saving and the time. The
+  missing-tool note under them is the orange line (before, the tool chain turned orange and the note itself stayed grey), and
+  the row's tooltip now includes it, because a narrow window can cut it short. At a 1,000 px window "tar → Precomp → zpaqfranz"
+  now fits; it was cut to "zpaqfr…".
+- **The Advanced panel is grouped.** Twelve controls in one list are now four headed groups in two columns: Speed and memory,
+  Where files go, Format and parts, Password and repair. No control was renamed. The two note lines take no room while they
+  are empty. The panel measured 506 px tall and now measures 324 (349 with both notes showing): opening it made a 721 px
+  window 940 px tall, and now makes it 758 (still 30 px more than a 1366x768 screen has). Tab goes from the Advanced button
+  into the open panel, in reading order, and out to the next button.
+
+### Fixed
+
+- **A profile picked last time was announced but not selected.** The app said "Using fast, which you picked last time ..." in
+  the notice strip and then selected its own suggestion anyway, because the suggestion was applied afterwards. The remembered
+  profile is now really selected, the line under the table says so (with the profile's and the file kind's proper names) and
+  still gives the reason for the suggested row, and the app selecting its own suggestion no longer counts as you having chosen.
+- **The "this job is about N hours" warning stayed up after a quicker profile was selected.** It now goes when the selected
+  profile is no longer a long one. Any other notice in the strip is left alone.
+- **"Extreme (suggested)" was cut to "Extreme (suggeste" in a 900 px window.** The name column now has a floor of its longest
+  name, in the header too, so the column headings stay over their columns.
+
 ## [0.1.3] - 2026-11-30
 
 ### Added

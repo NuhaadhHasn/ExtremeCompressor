@@ -1,0 +1,74 @@
+# Build the Windows installer from this repository, on a clean GitHub-hosted runner.
+#
+# Why: an installer built on a developer's PC cannot be traced back to the source by anyone else. This builds it from the tagged
+# commit with the exact tool versions in packaging/build-constraints.txt, runs the packaging smoke test on the result (a real
+# per-user install, the frozen programs, Insane with only the bundled tools, an uninstall that must leave nothing), and
+# publishes the installer and its SHA-256 as a workflow artifact. A public code-signing service (SignPath Foundation, for open-source
+# projects) requires exactly this kind of automated, verifiable build; this file is the part of that which needs no approval.
+#
+# Manual, or on a version tag. It does NOT publish a release: that stays a deliberate, signed step (packaging/RELEASING.md).
+
+name: Build installer
+
+on:
+  workflow_dispatch:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: installer (windows, py3.12)
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install the build environment at the exact versions the releases were built with
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt pyinstaller -c packaging/build-constraints.txt
+          python -m pip list
+
+      - name: Stage the bundled tools (7-Zip, Precomp, zpaqfranz, FLAC, balrogg), each checked against its pinned SHA-256
+        run: python packaging/stage_tools.py
+
+      - name: Freeze the app
+        run: python -m PyInstaller --noconfirm --clean packaging/ExtremeCompressor.spec
+
+      - name: Build the installer
+        shell: pwsh
+        run: |
+          $ver = python -c "import excmp; print(excmp.__version__)"
+          "version: $ver"
+          $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress; $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" }
+          & $iscc "/DAppVersion=$ver" packaging\installer.iss
+          if ($LASTEXITCODE -ne 0) { throw "iscc failed" }
+          Get-ChildItem dist -File | Select-Object Name, Length
+
+      - name: Smoke test the built installer (real install, frozen programs, Insane with only the bundled tools, uninstall)
+        run: python packaging/smoke_test.py
+
+      - name: Record the installer's SHA-256
+        shell: pwsh
+        run: |
+          $f = Get-ChildItem dist -Filter "ExtremeCompressor-*-setup.exe" | Select-Object -First 1
+          $h = (Get-FileHash $f.FullName -Algorithm SHA256).Hash.ToLower()
+          "$h  $($f.Name)" | Tee-Object -FilePath dist\SHA256SUMS-ci.txt
+          "### $($f.Name)`nSHA-256 ``$h```nBuilt from commit $env:GITHUB_SHA" | Out-File -Append -Encoding utf8 $env:GITHUB_STEP_SUMMARY
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: installer
+          path: |
+            dist/ExtremeCompressor-*-setup.exe
+            dist/SHA256SUMS-ci.txt
+          if-no-files-found: error
+          retention-days: 30

@@ -35,6 +35,8 @@ it.
 
 ### Fixed
 
+- The low-space warning now knows what Excel files need too: measured on the ten Excel-made spreadsheets in the Office install
+  (a thin sample), Precomp expands them 8.2x byte-weighted (up to 16.5x), so `.xlsx`, `.xlsm` and `.xltx` reserve 9x instead of 5x.
 - **Extreme and Insane used up to twice the temp space they needed, and the preflight under-booked the rest (2026-11-27).** The
   chain's intermediate files (the tar, and Precomp's expanded output) stayed on disk until the job ended, and the pre-publish
   self-test then made its own expanded copy beside them. Measured on 39 MB of Office and PDF files at Extreme: a peak of

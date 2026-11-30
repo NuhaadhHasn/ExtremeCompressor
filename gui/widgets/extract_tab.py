@@ -106,6 +106,10 @@ class _DragGuard:
     """Watches an unpack from another thread (the unpacking itself blocks the window's) and cancels it, through the
     stage context's ``cancel`` event, when the real bytes written or the time pass their limits. ``reason`` says which."""
 
+    #: How often the unpack is measured. A fast writer can pass the limit by (its speed x this) before it is stopped, so it is
+    #: short (0.05 s: about 10 MB at SSD speed, against 40 MB at the earlier 0.2 s); the walk is cheap, a few staged files.
+    POLL_S = 0.05
+
     def __init__(self, cancel, stage: Path, scratch: Path, limit: int, deadline_s: float) -> None:
         """``stage`` is where the files are written and ``scratch`` is the unpack's PRIVATE working folder (made for this
         drag alone, so everything in it is this unpack's: nothing is guessed from folder names)."""
@@ -129,7 +133,7 @@ class _DragGuard:
         return _tree_bytes(self.stage) + _tree_bytes(self.scratch)
 
     def _run(self) -> None:
-        while not self._done.wait(0.2):
+        while not self._done.wait(self.POLL_S):
             if time.time() - self._started > self.deadline_s:
                 self.reason = "time"
             elif self._written() > self.limit + self.limit // 4:

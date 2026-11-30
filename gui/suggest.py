@@ -655,8 +655,9 @@ def _short_caveat(warnings: list[str]) -> str:
     for warning in warnings:
         if "zpaqfranz" in warning:
             # Keeps the tool name: which backend is missing is exactly the kind
-            # of thing this app does not get to be vague about. Short enough
-            # for the chain column - the cells clip rather than wrap now.
+            # of thing this app does not get to be vague about. Kept short
+            # for the chain column, where it wraps onto a second line when
+            # the column is narrower than it (compare_table._WrappingNote).
             return "zpaqfranz missing — runs as Extreme"
     missing = [w.split("tool '")[1].split("'")[0]
                for w in warnings if "tool '" in w and "not installed" in w]
@@ -864,6 +865,37 @@ def measurement_caption(sample: Sample, profiles_run: int) -> str:
         return f"{where}. These are the real numbers for this job."
     return f"{where}. Real ratios for those bytes, not a forecast for the rest."
 
+
+
+def remembered_choice_line(profile: Profile, category: Category) -> str:
+    """J5's sentence: the app is starting on what was picked last time.
+
+    Built from the labels people see, not the enum values: it used to print
+    "Using fast ... for mostly compressed_archive files".
+    """
+    return (f"Using {PROFILE_LABELS.get(profile, profile.value)}, which you "
+            f"picked last time for files that were mostly "
+            f"{CATEGORY_LABELS.get(category, category.value)}.")
+
+
+def suggestion_line(rows: list[ComparisonRow], remembered: str = "") -> str:
+    """The line under the table: why the suggested row is suggested.
+
+    The reason used to be the suggested row's tooltip and nothing else, so a
+    keyboard user, a touch user and a screenshot never saw it. This is the
+    same sentence :func:`recommend_with_estimates` already produced, with the
+    profile named because the line sits under the rows rather than inside one.
+    It does not depend on which row is selected: picking Fast does not change
+    why Extreme was suggested.
+
+    ``remembered`` is :func:`remembered_choice_line` while the app is starting
+    on a past choice. It goes first, because it describes the selected row,
+    and the suggestion still follows it.
+    """
+    suggested = next((r for r in rows if r.recommended and r.reason), None)
+    why = (f"Why {suggested.title} is suggested: {suggested.reason}"
+           if suggested is not None else "")
+    return " ".join(part for part in (remembered, why) if part)
 
 
 def comparison_caption(rows: list[ComparisonRow]) -> str:

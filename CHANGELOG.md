@@ -21,13 +21,85 @@ it.
   PyInstaller and Inno Setup, then the packaging smoke test (a real install, the frozen programs, Insane with only the bundled tools,
   an uninstall that must leave nothing), and the installer's SHA-256 as the workflow's artifact. Anyone can now see how an installer
   was made, and a public code-signing service requires exactly this. It does not publish a release.
+- **Compare a folder with an archive (2026-11-30).** Answers "is this folder still exactly what is inside this archive?". The
+  archive's ledger already holds every file's size and SHA-256, so the archive is not unpacked: only the folder is read, each
+  file once and in pieces, and nothing is written. Each file comes back as the same, changed (with both sizes, and which copy is
+  newer when the archive recorded the date), missing from the folder, or only in the folder, with exact totals and whether the
+  answer is complete. The folder may be the one that was archived or the one that holds it, renamed or not; when both readings
+  find files it asks instead of guessing, and that is checked against every archived name, never a sample. A file that is open
+  in another program, or that changes while it is read, is "could not be compared", never "changed" and never "the same": files
+  are read with writers denied, and the open file's size and date are checked before and after. Links (junctions, symbolic
+  links) are never followed; a link the archive holds nothing for makes the folder not identical, and archived files behind a
+  link are "not compared". Two names are one only when they differ in capital letters alone AND Windows says they are the same
+  file: so a name that only looks the same (`K`, the Kelvin sign, and `k`) is not matched, an 8.3 alias (`LONGFI~1.TXT`) is not
+  the long name, and two archived names that differ only by capitals are not both matched by one file. Names are paired as each
+  folder is read, with nothing held back, so a renamed folder of any size compares the same. A name in an archive that
+  a restore would refuse (`..`, a drive letter, a trailing dot, a device name) is never looked up and never counts as the same:
+  it is "not compared". Empty folders count, and one that has been swapped for a link is a difference. Every archived file and
+  empty folder ends with exactly one outcome, checked by name before any answer is given, and "identical" is only ever said
+  when the count of matching files equals the count of archived files. Paths longer than 260
+  characters work. Somebody else's archive has no ledger and is refused in plain words. Two independent reviews found five ways
+  to get a false "identical" (an added link, a sampled folder guess, a file rewritten mid-read, over-eager folding of capitals,
+  an empty folder swapped for a junction); each has a test that failed first.
+  - Restore tab: **Compare with a folder…**. It runs off the window's thread with a progress bar and "N of M files checked", the
+    button becomes **Stop comparing**, and the result is said in the tab (for example "3 files differ, 1 is missing from the
+    folder, 2 are only in the folder.") with the differing files in a list. No dialog.
+  - Command line: `excmp compare ARCHIVE FOLDER` (`--json`, `--limit N`, `--layout`). It returns 0 only when identical, 3 when
+    something differs (a link the archive has nothing for counts), 4 when nothing differs but a file could not be compared,
+    and 1 for an error. Stop also stops the joining or unlocking of a split or protected archive, and removes the copy.
+- **The Restore tab's card scrolls inside the tab**, as the Compress page does. With "What’s inside" open and a comparison's
+  list showing, the card needs 668 px of window height, and before this the window could not be made shorter than the tab's
+  tallest state. Its smallest size is unchanged (556 x 389, measured offscreen).
+
+### Changed
+
+- **The reason for the suggested profile is on screen (2026-11-30).** It was only the green row's tooltip, so a keyboard user,
+  a touch user and a screenshot never had it. A line under the profile table now says it ("Why Extreme is suggested: ..."),
+  with the same sentence the app already made. It stays when another row is picked, is hidden before there are files, and is
+  what a screen reader hears as the table's description. The tooltip is kept.
+- **"What runs" is quieter.** The tools in order are now smaller grey text beside the size, the saving and the time. The
+  missing-tool note under them is the orange line (before, the tool chain turned orange and the note itself stayed grey), and
+  the row's tooltip now includes it. The note wraps onto a second line where its column is too narrow (below about 1,300 px);
+  it was cut to "zpaqfranz missing — …". At a 1,000 px window "tar → Precomp → zpaqfranz"
+  now fits; it was cut to "zpaqfr…".
+- **The Advanced panel is grouped.** Twelve controls in one list are now four headed groups in two columns: Speed and memory,
+  Where files go, Format and parts, Password and repair. No control was renamed. The two note lines take no room while they
+  are empty. The panel measured 506 px tall and now measures 326 (351 with both notes showing). Tab goes from the Advanced
+  button into the open panel, in reading order, and out to the next button.
+- **Opening Advanced no longer makes the window taller.** It made a 721 px window 940 px tall, which on a 1366x768 screen
+  (728 px above the taskbar) put the Compress button off the screen. Now the page above the panel gives up the room, down to
+  160 px, and if that is still not enough (the same screen at 125% or 150% scaling) the panel scrolls. Measured: the window
+  stays 1180x684 and 1366x728 with the whole panel showing, and stays 910x472 with the panel scrolling. With Advanced open
+  the window's minimum height is 367 px.
 
 ### Fixed
 
+- **A profile picked last time was announced but not selected.** The app said "Using fast, which you picked last time ..." in
+  the notice strip and then selected its own suggestion anyway, because the suggestion was applied afterwards. The remembered
+  profile is now really selected, the line under the table says so (with the profile's and the file kind's proper names) and
+  still gives the reason for the suggested row, and the app selecting its own suggestion no longer counts as you having chosen.
+- **A profile you chose was replaced by the suggestion.** "Compress again" selected the past job's profile and the analysis
+  then put the suggested one in its place (fast became extreme); the same happened to a row picked before the analysis
+  finished, or when more files were added afterwards. A chosen profile now stays. The suggested row is still marked and
+  explained, and is applied by itself only when nothing was chosen. Clear forgets the choice with the files.
+- **A long destination path set the window's minimum width.** The path label could not be narrower than its text, so a window
+  with files in it could not go below 952 to 1,001 px, and past 430 px the path was sliced ("...\manual.excm"). It is now
+  shortened in the middle, the full path is its tooltip and its accessible name, and the archive-name box keeps at least
+  120 px (it was squeezed to one letter). A populated window now goes down to 900 px.
+- **The "this job is about N hours" warning stayed up after a quicker profile was selected.** It now goes when the selected
+  profile is no longer a long one. Any other notice in the strip is left alone.
+- **"Extreme (suggested)" was cut to "Extreme (suggeste" in a 900 px window.** The name column now has a floor of its longest
+  name, in the header too, so the column headings stay over their columns.
 - **The programs had no version information at all.** `ExtremeCompressor.exe`, `excmp.exe` and the installer showed an empty
   product name, company, description and version in Properties and Task Manager, which antivirus heuristics read as a mild red flag
   and which a code-signing service rejects. They now say ExtremeCompressor, the release version, the publisher and the licence,
   generated from `excmp.__version__` at build time (`packaging/exe_version_info.py`); the smoke test reads them back from the built files.
+- **A file name the console cannot show no longer turns a finished command into an error (2026-11-30).** On a console in the
+  Western code page, printing a name such as `K.txt` spelled with the Kelvin sign raised inside `print`; the command line's
+  catch-all then printed `error:` and returned 1 for a job that had finished. Such characters are now shown escaped
+  (`\u212a`). Found by running `excmp compare` on such a folder; it applies to every command except `hash`, whose lines
+  `sha256sum -c` reads back: an escaped name is not the file's name, so there the error stands. `--json` output was never
+  affected (it is plain ASCII with JSON escapes).
 
 ## [0.1.3] - 2026-11-30
 

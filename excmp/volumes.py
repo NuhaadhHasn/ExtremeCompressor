@@ -263,8 +263,12 @@ def _expected_digests(first_part: Path) -> dict[str, str]:
     return out
 
 
-def join_parts(first_part: Path, destination: Path) -> Path:
+def join_parts(first_part: Path, destination: Path, *, cancel=None) -> Path:
     """Concatenate a volume set back into one file.
+
+    ``cancel`` (a ``threading.Event``, optional) is looked at between blocks: once set, the half-written
+    ``destination`` is removed and ``StageError("join: cancelled")`` is raised. Without it the copy cannot be
+    stopped, which is what every caller that does not pass one has always had.
 
     Refuses rather than guesses. A gap in the numbering, a part that does not
     match its recorded digest, or being handed anything other than ``.001``
@@ -307,6 +311,9 @@ def join_parts(first_part: Path, destination: Path) -> Path:
                 digest = hashlib.sha256()
                 with part.open("rb") as src:
                     for block in iter(lambda: src.read(_COPY_CHUNK), b""):
+                        if cancel is not None and cancel.is_set():
+                            from .stages.base import StageError
+                            raise StageError("join: cancelled")
                         digest.update(block)
                         dst.write(block)
                 want = expected.get(part.name)

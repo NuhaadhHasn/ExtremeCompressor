@@ -104,8 +104,9 @@ before ever claiming success.
 | `excmp/engine.py` | Runs the chain, packages, self-tests, atomic publish |
 | `excmp/manifest.py` | `.excmp` container: schema-versioned manifest + payload |
 | `excmp/verify.py` | SHA-256 ledger, restore verification |
+| `excmp/compare.py` | Compare a folder with an archive's ledger, without unpacking the archive |
 | `excmp/ram.py` | 7-Zip's own peak-RAM formula, the dictionary cap, and the Parameters allowlist |
-| `excmp/cli.py` | `analyze` / `compress` / `extract` / `list` / `verify` / `hash` |
+| `excmp/cli.py` | `analyze` / `compress` / `extract` / `list` / `verify` / `compare` / `hash` |
 
 ---
 
@@ -209,6 +210,9 @@ python -m excmp extract game.excmp -o "D:\restored"
 
 # is this archive still good? a full restore + ledger check; writes nothing
 python -m excmp verify game.excmp
+
+# is this folder still exactly what the archive holds? reads only the folder; exit code 0 = identical
+python -m excmp compare game.excmp "D:\MyGame"
 
 # what is inside, straight from the manifest - no extraction, any size
 python -m excmp list game.excmp

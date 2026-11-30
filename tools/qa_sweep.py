@@ -8,7 +8,7 @@ was sliced mid-word, or that the chooser was advertising "100% or better" - an
 archive of zero bytes or smaller. Every one of those shipped past a green
 suite during UI wave 2 and was caught by looking at a PNG.
 
-So: 19 surfaces x 2 themes, including the ones no test and no README
+So: 21 surfaces x 2 themes, including the ones no test and no README
 screenshot ever renders - the banner, the Extract tab, the expanded pending
 list, a failed-job results panel, everything-disclosed-at-once. Cheap to run,
 and the only thing that has ever caught this class of defect here.
@@ -84,7 +84,16 @@ def build_archives(files: list[Path]) -> None:
         zf.writestr("docs/guide.txt", "hello " * 400)
         zf.writestr("docs/data.csv", "a,b,c\n" * 300)
         zf.writestr("bin/tool.exe", b"MZ" + bytes(2000))
-    _ARCHIVES.update(ours=ours, theirs=theirs)
+    # A copy of the archived folder that has moved on, for "Compare with a folder…": one file edited, one gone,
+    # one new. A copy, so the corpus the other surfaces use stays as it was archived.
+    import shutil
+
+    changed = work / "moved-on" / files[0].parent.name
+    shutil.copytree(files[0].parent, changed)
+    (changed / files[0].name).write_text("edited after the archive was made", encoding="utf-8")
+    (changed / files[2].name).unlink()
+    (changed / "notes added later.txt").write_text("new", encoding="utf-8")
+    _ARCHIVES.update(ours=ours, theirs=theirs, changed=changed)
 
 
 def sweep(theme: str, files: list[Path], out: Path) -> None:
@@ -169,6 +178,16 @@ def sweep(theme: str, files: list[Path], out: Path) -> None:
     win.extract_tab.contents_toggle.setChecked(True)
     shot(win, out, f"{theme}-07-extract")
     win.extract_tab.contents_toggle.setChecked(False)
+
+    # "Compare with a folder…": the sentence when nothing differs, then the list when something does.
+    for name, folder in (("07g-compare-identical", files[0].parent),
+                         ("07h-compare-differences", _ARCHIVES["changed"])):
+        win.extract_tab.start_compare(folder)
+        for _ in range(200):
+            settle(40)
+            if not win.extract_tab.is_comparing():
+                break
+        shot(win, out, f"{theme}-{name}")
     win.extract_tab.set_archive(_ARCHIVES["theirs"])
     shot(win, out, f"{theme}-07b-extract-foreign")
 
@@ -263,7 +282,7 @@ def sweep(theme: str, files: list[Path], out: Path) -> None:
     shot(win, out, f"{theme}-12-activity-failed")
 
     win.queue.shutdown()
-    print(f"  {theme}: 19 surfaces")
+    print(f"  {theme}: 21 surfaces")
 
 
 def main() -> int:

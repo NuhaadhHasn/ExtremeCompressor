@@ -221,7 +221,10 @@ selected. Pick by clicking a row, or press **Tab** to reach a row and then **Ent
 | **Extreme** | tar, then Precomp, then 7-Zip | Best ratio for game and program data that hides compressed parts inside. Slow. Needs a lot of temporary disk space. From version 0.1.1 it also keeps only one copy of content that repeats far apart (copies and versions of the same big file), which can nearly halve a folder that holds versions or backups. |
 | **Insane** | Extreme, but with a stronger last step (zpaqfranz) | The smallest archives this app makes. An overnight job on a laptop. Without zpaqfranz it runs as Extreme. |
 
-**The app suggests one.** The suggested row is green and says "(suggested)". Hover over it to read the reason.
+**The app suggests one.** The suggested row is green and says "(suggested)". The line under the table says
+why, for example: "Why Extreme is suggested: Small enough that the full chain costs seconds, so take the best
+ratio." You do not have to hover to read it (the same sentence is also the row's tooltip). The line stays when
+you pick another row, so you can still see which row the app would choose, and why.
 The rules of thumb it follows:
 
 - Almost everything is already compressed: **Fast** (the slow profiles would spend hours to save about 0%).
@@ -233,8 +236,16 @@ The rules of thumb it follows:
   the app suggests the cheaper one and says why. (It does not do this when the estimate is only a ceiling,
   because Precomp may find more than the quick check can see.)
 
-The suggestion is only a suggestion. You can pick any row. If you picked a profile last time for the same
-kind of data, the app pre-selects it and says so: "Using Fast, which you picked last time for mostly video files."
+The suggestion is only a suggestion. You can pick any row, and **your choice stays**: if you pick a row
+before the analysis has finished, add more files afterwards, or use **Compress again** on a past job, the app
+keeps that profile. It still marks the row it would suggest and says why. The suggestion is applied by itself
+only when you have not chosen. **Clear** forgets your choice together with the files.
+
+If you picked a profile last time for the same
+kind of data, the app selects that row for you and says so at the start of the same line: "Using Fast, which
+you picked last time for files that were mostly video." The reason for the row the app would suggest comes
+right after it. When you click a row yourself, the sentence about last time goes away. Before you add files
+there is no suggestion, so there is no line.
 
 **The columns.** Before you add files, each row only has a one-line description. After the analysis, the row
 shows numbers for **your** files:
@@ -242,7 +253,7 @@ shows numbers for **your** files:
 | Column | Meaning |
 |---|---|
 | **Profile** | Name. The "ⓘ How measured" button here shows or hides a note: "Measured from samples of your files, not from a lookup table. The ranges are the honest answer — the exact ratio is only known once the data has been through the codec." |
-| **What runs** | The tools in order, for example "tar → Precomp → 7-Zip". If a tool is missing, an orange note says what changes. |
+| **What runs** | The tools in order, for example "tar → Precomp → 7-Zip". It is in smaller grey text, because it matters less than the three numbers beside it. If a tool is missing, an orange note under it says what changes. In a narrow window the note goes onto a second line; it is never cut. (The grey list of tools above it can end in "…" when there is no room.) Hovering over the row shows the note too. |
 | **Estimated size** | The expected size of the archive. Under it, a range (low - high). |
 | **Saved** | How much smaller than the original. |
 | **Estimated time** | How long the job should take on this machine. Under it, a range. |
@@ -297,7 +308,7 @@ The bar at the bottom never scrolls away.
 
 | Part | What it does |
 |---|---|
-| **→ C:\...\name.excmp** | The exact file that will be written. If that name is taken, the app adds " (2)" and shows it here. Before you add files it says "add files to choose a destination". |
+| **→ C:\...\name.excmp** | The exact file that will be written. If that name is taken, the app adds " (2)" and shows it here. A long path is shortened in the middle ("C:\Users\…\data\name.excmp") so that the drive and the file name stay readable; hover over it to see all of it. Before you add files it says "add files to choose a destination". |
 | **archive name** box + **.excmp** | Type a name for the archive. Leave empty to use the name of the first item. Only a plain name is allowed, with no folders in it. Otherwise "invalid name" appears in red and Compress is disabled. The extension label follows the Format box (.excmp, .7z or .zip). |
 | **Advanced** | Opens or closes the Advanced panel (below). |
 | **Test all four** / **Stop measuring** | See 4.4. |
@@ -317,21 +328,46 @@ default. Nothing in this panel is remembered after you close the app.
 
 ![The Advanced panel](images/guide/06-advanced.png)
 
+The controls are in **four groups**, each with its own heading. Two groups are on the left and two on the
+right. The **Tab** key goes from the **Advanced** button into the panel, down the left side, then down the
+right side, and then on to the buttons of the bottom bar.
+
+Opening the panel does not make the window bigger. The page above it gives up room instead (it scrolls). If
+the window is too short for the whole panel, the panel gets its own scroll bar.
+
+**Speed and memory** (left)
+
 | Field | What it does |
 |---|---|
 | **Threads** | How many worker threads. "auto (2 cores)" gives one per physical core. Lower it to keep the computer usable during a long job. |
-| **Temp folder** + **Browse…** | Where scratch files go while the job runs. Precomp can swell data 2-5 times in the middle of the work. Point it at a drive with room. The box starts empty and shows, greyed, the folder **Settings > Temporary folder** names. Type a folder here to use it for the next job only. |
-| **Output folder** + **Browse…** | Where the archive is written. Empty means next to the first input. **The folder must already exist.** |
 | **Level** | 0-9. "profile default" lets the profile decide. Higher is smaller and slower. |
 | **Dictionary** | The size of the 7-Zip (LZMA2) memory window. Bigger finds repeats that are further apart, but costs about 13 times its size in memory. The list stops where your machine would run out. |
+| (grey line) | Appears under Dictionary after you pick one: "About X of memory while compressing, Y to extract." |
 | **Parameters** | Extra 7-Zip switches, for example `-mqs`. Method switches only. `-p`, `-o`, `-w` and `@listfile` are refused. A refused line stops the job with a notice: "That Parameters line was not accepted: ...". |
-| (grey line) | After you pick a Dictionary: "About X of memory while compressing, Y to extract." |
-| **Format** | **.excmp (verified)**: the app's own archive, with a fingerprint list so the restore can be re-checked at any time. **.7z (compatible)** and **.zip (compatible)**: ordinary archives that any program opens. They are still checked when written, but carry no fingerprint list, so **Check without restoring** cannot check them later. They cannot be password-protected. |
-| **Password** + **type it again** | Encrypts the whole archive, including file names. See 4.7. |
-| **Recovery** | **none**, or **1% / 3% / 5% / 10% of the archive**. See 4.8. |
-| **Split into** | Cuts the finished archive into numbered parts of this size, for example `100m` or `4g`. See 4.9. Empty means "one file". |
 
 Level, Dictionary and Parameters are 7-Zip settings. Leave them alone unless you know why you want them.
+
+**Where files go** (left)
+
+| Field | What it does |
+|---|---|
+| **Output folder** + **Browse…** | Where the archive is written. Empty means next to the first input. **The folder must already exist.** |
+| **Temp folder** + **Browse…** | Where scratch files go while the job runs. Precomp can swell data 2-5 times in the middle of the work. Point it at a drive with room. The box starts empty and shows, greyed, the folder **Settings > Temporary folder** names. Type a folder here to use it for the next job only. |
+
+**Format and parts** (right)
+
+| Field | What it does |
+|---|---|
+| **Format** | **.excmp (verified)**: the app's own archive, with a fingerprint list so the restore can be re-checked at any time. **.7z (compatible)** and **.zip (compatible)**: ordinary archives that any program opens. They are still checked when written, but carry no fingerprint list, so **Check without restoring** cannot check them later. They cannot be password-protected. |
+| **Split into** | Cuts the finished archive into numbered parts of this size, for example `100m` or `4g`. See 4.9. Empty means "one file". |
+
+**Password and repair** (right)
+
+| Field | What it does |
+|---|---|
+| **Password** and, under it, **type it again** | Encrypts the whole archive, including file names. See 4.7. |
+| (grey line) | Appears under the two boxes when you start to type a password. See 4.7. |
+| **Recovery** | **none**, or **1% / 3% / 5% / 10% of the archive**. See 4.8. |
 
 ### 4.7 Passwords (encryption)
 
@@ -393,6 +429,7 @@ people's archives.
 | **Restore to** + **Browse…** | The destination folder. Filled in for you. If everything in the archive is inside one top folder, it suggests the folder next to the archive. Otherwise it suggests a new folder named like the archive. You can change it. |
 | **Restore and verify** | Restores every file to the destination. For our archives, it also re-checks every SHA-256. |
 | **Check without restoring** | Restores to a temporary folder, checks every file, then deletes it again. **Nothing is written to your destination.** Grey for other people's archives (they have no fingerprints). |
+| **Compare with a folder…** | Says whether a folder still holds exactly the files in the archive (see below). It reads the folder only. Nothing is restored and nothing is changed. Grey for other people's archives. |
 | Status line | For example: "Archive is 226.1 KB. Every file will be checked against its saved fingerprint as it is restored." |
 | progress bar | Shows while a restore runs. |
 | **What’s inside** | Opens a list of the archive's contents, without extracting anything. |
@@ -431,6 +468,49 @@ line saying why: folders (only files can be dragged), an archive in several part
 here or a zip, two files with the same name in one drag, and a zip that holds the same name twice or names that
 differ only by capitals (7-Zip cannot tell those apart, so **Restore selected** refuses them too; restore the whole
 archive instead). The temporary copies are deleted when you close the app, and older ones at your next drag.
+
+**Compare with a folder.** Use it to answer "is this folder still exactly what is in this archive?", for example
+before you delete a folder you archived, or to see what changed since. Press **Compare with a folder…** and choose
+the folder. You can choose the folder that was archived, or the folder that holds it; a renamed or restored copy
+works too. The archive already holds a fingerprint (SHA-256) and the size of every file, so the app reads only the
+folder: nothing is unpacked, and nothing in the folder or the archive is changed.
+
+While it runs you see a bar and "N of M files checked", and the button reads **Stop comparing**. The result appears
+in the tab itself, as one sentence:
+
+- "Identical: all 214 files match." Every file in the archive is in the folder with the same content, and the folder
+  holds nothing else.
+- "3 files differ, 1 is missing from the folder, 2 are only in the folder." A list under it names each file, says
+  what is different, and shows its size in the archive and in the folder. For a changed file it also says which copy
+  is newer, when the archive recorded the date. "Different, same date" means the content changed but the date did
+  not, which is how damage on a disk looks. Hover over a row for the full sentence.
+- "1 file could not be compared." A file that is open in another program, that Windows will not let the app read,
+  or that changed while it was being read, is never counted as different and never as matching. The line under the
+  result then says the answer is not complete. While a file is being read, other programs can read it but cannot
+  write to it.
+
+Things it tells you instead of guessing:
+
+- **Other things in the folder.** If you chose the folder that holds what was archived (your Desktop, say), the
+  other items in it are not compared and not called new. The line under the result says how many were left out.
+- **Links.** A link to another place (a junction or symbolic link) inside the folder is never followed. If the
+  archive holds nothing for it (it was added later), the folder is **not identical**: the link is listed as
+  "A link, not followed", because archiving the folder again would take in whatever it leads to. The same goes for
+  a folder the archive holds as empty that is a link now. If the folder was archived with the link in it, the
+  archived files behind it are listed as "Not compared".
+- **Capital letters.** A file or folder renamed only by capitals (`Photo.JPG` to `photo.jpg`) still matches, and the
+  result says so. Two names count as one only when they differ in capital letters alone and Windows says they are
+  the same file. Names that only look alike are not mixed up, and neither is a short alias: `LONGFI~1.TXT` opens
+  `LongFileNameHere.txt`, but it is another name, so the first is listed as missing and the second as only in the
+  folder.
+- **Empty folders** count: one that is missing, or one that is new, is listed.
+- **Which folder?** If the folder you chose and a folder of the same name inside it both hold files from the
+  archive, the app asks which one was archived, with two buttons.
+
+The list shows the first 500 differences and says how many more there are. The command line lists them all, see
+[`excmp compare`](#compare-is-a-folder-still-what-the-archive-holds). A password-protected archive asks for its
+password first. An archive in several parts, or with a password, is first joined or unlocked in the temp folder, which
+needs room for one copy of the archive; that copy is deleted before the folder is read.
 
 **Password for other people's archives.** If their file names are encrypted, a notice asks for the
 password:
@@ -655,7 +735,7 @@ itself. You never get two windows.
 1. Open the **Compress** tab.
 2. Drag the folder onto the drop area. Or press **Add folder…** and choose it.
 3. Wait for the analysis card. Read the headline and the sentence about what can shrink.
-4. Look at the profile table. Hover over the green "(suggested)" row to read why it is suggested.
+4. Look at the profile table. The line under it says why the green "(suggested)" row is suggested.
    Choose a different row if you want.
 5. Check the line at the bottom: **→ C:\...\name.excmp**. That is where the archive will go. To change the
    name, type in the **archive name** box. To change the folder, open **Advanced** and set **Output
@@ -701,8 +781,11 @@ Use this on an archive that has been sitting on a drive for a long time, or befo
 3. The Activity tab ends with "Verified N files" and "nothing was written to disk".
 
 It does a full restore into the temp folder and compares every SHA-256, then deletes the temp files. It
-works for `.excmp` archives only. For the command line version, which can also compare the archive with
-your original files, see [11](#11-the-command-line).
+works for `.excmp` archives only. For the command line version, see [11](#11-the-command-line).
+
+To check a **folder** against the archive instead (is it still the same? can I delete it?), press
+**Compare with a folder…** and choose the folder. It reads only the folder and restores nothing. See
+[5](#5-the-restore-tab).
 
 ### 10.5 Open an encrypted archive
 
@@ -803,7 +886,8 @@ excmp <command> --help
 
 General rules:
 
-- A command that works returns **0**. A failure prints `error: ...` and returns **1**.
+- A command that works returns **0**. A failure prints `error: ...` and returns **1**. (`compare` also returns
+  **3** and **4**, see below.)
 - `--json` (where offered) prints machine-readable output.
 - `--temp FOLDER` sets the scratch folder. The default is `C:\Users\<you>\.excmp\tmp`.
 - **Passwords are never typed on the command line.** `--password` takes no value. The command asks for it.
@@ -929,6 +1013,56 @@ excmp verify MyGame.excmp --deep --source "D:\Projects"
 ```
 OK: 4 file(s) restored and 4 SHA-256 hash(es) verified against the manifest in 0.9s
 ```
+
+### compare: is a folder still what the archive holds
+
+```
+excmp compare ARCHIVE FOLDER [--layout auto|inside|parent] [--limit N] [--password] [--keyfile FILE] [--json]
+```
+
+Compares a folder with an `.excmp` archive without unpacking the archive: each file in the folder is read once and
+checked against the size and SHA-256 the archive saved. Nothing is written. `FOLDER` is the folder you archived, or
+the folder that holds it.
+
+```
+excmp compare MyGame.excmp MyGame
+```
+
+```
+1 file differs, 1 is missing from the folder, 1 is only in the folder.
+  compared with MyGame (the archived folder itself)
+  3 files match
+  only in folder  MyGame/notes.txt
+  changed         MyGame/save.dat  (3,000 bytes in the archive, 3,520 in the folder; the folder's copy is newer)
+  missing         MyGame/old.log
+  read 22.7 KB of the folder in 0.0s; nothing was changed
+```
+
+| Returns | Meaning |
+|---|---|
+| **0** | Identical: every archived file is in the folder with the same content, and the folder holds nothing else. |
+| **3** | Something differs: a file changed, is missing, or is only in the folder; an empty folder is missing or new; or the folder holds a link the archive has nothing for. |
+| **4** | Nothing differs, but some files could not be compared (open in another program, changed while being read, or behind a link), so it is not a full answer. |
+| **1** | It could not compare at all: not a folder, not one of our archives, wrong password. |
+
+- `--limit N` lists at most N differing files (default 20) and says how many more there are. `--limit 0` lists
+  all. The totals are always exact.
+- `--json` prints the totals and every differing file, for a script. `totals` holds every number the sentence can
+  mention: `same`, `changed`, `missing`, `only_in_folder`, `could_not_be_compared`, `empty_folders_missing`,
+  `empty_folders_only_in_folder`, `empty_folders_not_compared`, `links_not_compared`, `folders_not_opened` and
+  `spelled_differently`.
+- `--layout inside` says `FOLDER` is the folder that was archived; `--layout parent` says it holds what was
+  archived. You only need it when the command stops and asks, which happens when both readings find files.
+- Links (junctions, symbolic links) inside the folder are never followed. A link the archive holds nothing for is
+  a difference (returns 3). Archived files that sit behind a link are "not compared" (returns 4).
+- A file that could not be read, or that changed while it was being read, is reported as "not compared", never as
+  changed and never as matching.
+- An archive in several parts, or with a password, is first joined or unlocked in the temp folder. In the app,
+  **Stop comparing** stops that copy too, and removes it.
+- Somebody else's archive (a zip, a 7z) has no saved fingerprints, so it is refused.
+
+`verify --deep --source DIR` also re-reads your originals, but it restores the whole archive first. To check a folder,
+prefer `compare`.
 
 ### repair
 

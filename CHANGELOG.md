@@ -14,6 +14,26 @@ it.
 
 ## [Unreleased]
 
+### Added
+
+- **Compare a folder with an archive (2026-11-30).** Answers "is this folder still exactly what is inside this archive?". The
+  archive's ledger already holds every file's size and SHA-256, so the archive is not unpacked: only the folder is read, each
+  file once and in pieces, and nothing is written. Each file comes back as the same, changed (with both sizes, and which copy is
+  newer when the archive recorded the date), missing from the folder, or only in the folder, with exact totals and whether the
+  answer is complete. The folder may be the one that was archived or the one that holds it, renamed or not; when both readings
+  find files it asks instead of guessing. A file that is open in another program is "could not be read", never "changed". Links
+  (junctions, symbolic links) are not followed. Only names found by walking the folder are opened, so a hostile name in an
+  archive reaches nothing, and two archived names that differ only by capitals are not both matched by one file. Empty folders
+  count. Paths longer than 260 characters work. Somebody else's archive has no ledger and is refused in plain words.
+  - Restore tab: **Compare with a folder…**. It runs off the window's thread with a progress bar and "N of M files checked", the
+    button becomes **Stop comparing**, and the result is said in the tab (for example "3 files differ, 1 is missing from the
+    folder, 2 are only in the folder.") with the differing files in a list. No dialog.
+  - Command line: `excmp compare ARCHIVE FOLDER` (`--json`, `--limit N`, `--layout`). It returns 0 only when identical, 3 when
+    something differs, 4 when nothing differs but a file could not be read, and 1 for an error.
+- **The Restore tab's card scrolls inside the tab**, as the Compress page does. With "What’s inside" open and a comparison's
+  list showing, the card needs 668 px of window height, and before this the window could not be made shorter than the tab's
+  tallest state. Its smallest size is unchanged (556 x 389, measured offscreen).
+
 ## [0.1.3] - 2026-11-30
 
 ### Added

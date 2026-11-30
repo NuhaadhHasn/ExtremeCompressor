@@ -22,11 +22,11 @@ import threading
 import time
 from pathlib import Path
 
-from PySide6.QtCore import QMimeData, Qt, QUrl, Signal
+from PySide6.QtCore import QMimeData, QSize, Qt, QUrl, Signal
 from PySide6.QtGui import QDragEnterEvent, QDropEvent
 from PySide6.QtWidgets import (QAbstractItemView, QApplication, QFileDialog, QFrame, QGridLayout,
                                QHBoxLayout, QHeaderView, QLabel, QLineEdit, QProgressBar,
-                               QPushButton, QTreeWidget, QTreeWidgetItem,
+                               QPushButton, QScrollArea, QTreeWidget, QTreeWidgetItem,
                                QVBoxLayout, QWidget)
 
 from excmp import engine
@@ -49,6 +49,11 @@ DRAG_DEADLINE_S = 30.0
 #: the old ones, never more than this many are kept, and closing the app removes all.
 _STAGE_MAX_AGE_S = 120.0
 _KEEP_STAGES = 3
+#: Rows shown in the list under a folder comparison. The sentence above the list always counts every difference; past
+#: this many the list says how many more there are (the command line lists them all).
+COMPARE_ROWS = 500
+#: The tallest that list gets (it scrolls past this); with fewer rows it is only as tall as they are.
+_COMPARE_LIST_HEIGHT = 190
 _VOLUME_NAME = re.compile(r"\.\d{3}$")
 _ZIP_MAGICS = (b"PK\x03\x04", b"PK\x05\x06")
 
@@ -57,6 +62,12 @@ _ZIP_MAGICS = (b"PK\x03\x04", b"PK\x05\x06")
 #: swept at start-up.
 _DRAG_TEMP_ROOT = Path(tempfile.gettempdir()) / "excmp-drag"
 _DRAG_PREFIX = "excmp-drag-"
+
+
+def _breakable(path) -> str:
+    """A path a label can wrap: a zero-width space after every separator. A long path is one unbreakable word
+    otherwise, and a label holding it makes the whole window wider than the screen."""
+    return str(path).replace("\\", "\\​").replace("/", "/​")
 
 
 class DragRefused(Exception):
@@ -190,11 +201,37 @@ class ExtractTab(QWidget):
         self._listing_signals.ready.connect(self._on_listing_ready)
         self._listing_signals.failed.connect(self._on_listing_failed)
 
-        column = QVBoxLayout(self)
+        # "Compare with a folder…". A pool of its own, so a listing never waits behind a long comparison; one at a
+        # time, because two comparisons would only fight over the same disk.
+        from ..queue_manager import CompareSignals
+        self._ours = False
+        self._compare_pool = QThreadPool(self)
+        self._compare_pool.setMaxThreadCount(1)
+        self._compare_signals = CompareSignals(self)
+        self._compare_signals.progress.connect(self._on_compare_progress)
+        self._compare_signals.done.connect(self._on_compare_done)
+        self._compare_signals.failed.connect(self._on_compare_failed)
+        self._compare_signals.cancelled.connect(self._on_compare_cancelled)
+        self._compare_run = 0                       # the run whose news is still wanted
+        self._compare_worker = None
+        self._compare_for: Path | None = None       # the archive the panel is about
+        self._compare_folder: Path | None = None
+        self._compare_wanted: tuple[Path, str] | None = None    # asked for while the password was missing
+
+        # The card scrolls inside the tab, as the Compress page does. Measured with both lists open ("What's inside"
+        # and a comparison's differences): the card needs 668 px of window, and without this the window could not be
+        # made smaller than that, or grew by itself when a result arrived.
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        self._scroll = QScrollArea(self)
+        self._scroll.setWidgetResizable(True)
+        self._scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        page = QWidget(self._scroll)
+        column = QVBoxLayout(page)
         column.setContentsMargins(20, 18, 20, 18)
         column.setSpacing(14)
 
-        card = QFrame(self)
+        card = QFrame(page)
         card.setObjectName("Card")
         grid = QGridLayout(card)
         grid.setContentsMargins(16, 16, 16, 16)
@@ -251,9 +288,15 @@ class ExtractTab(QWidget):
             "written to your destination folder."))
         self.verify_button.setAccessibleDescription(self.verify_button.toolTip())
         self.verify_button.clicked.connect(self._emit_verify)
+        # The third question: not "restore it" and not "is the archive good", but "is this folder still what the
+        # archive holds?". It reads the folder only, so it needs no destination and unpacks nothing.
+        self.compare_button = QPushButton(self.tr("Compare with a folder…"), card)
+        self.compare_button.setEnabled(False)
+        self.compare_button.clicked.connect(self._compare_clicked)
         buttons = QHBoxLayout()
         buttons.addWidget(self.start_button)
         buttons.addWidget(self.verify_button)
+        buttons.addWidget(self.compare_button)
         buttons.addStretch(1)
         grid.addLayout(buttons, 4, 0, 1, 3)
 
@@ -269,6 +312,8 @@ class ExtractTab(QWidget):
         self.status.setWordWrap(True)
         grid.addWidget(self.status, 6, 0, 1, 3)
 
+        grid.addWidget(self._build_compare_panel(card), 7, 0, 1, 3)
+
         # I2-lite: the whole ledger is a zip-directory read plus one JSON
         # parse, so "what is in here?" costs nothing even on a 700 GB archive.
         # Collapsed by default - it answers a question, it is not the answer.
@@ -277,7 +322,7 @@ class ExtractTab(QWidget):
         self.contents_toggle.setCheckable(True)
         self.contents_toggle.setEnabled(False)
         self.contents_toggle.toggled.connect(self._set_contents_open)
-        grid.addWidget(self.contents_toggle, 7, 0, 1, 3)
+        grid.addWidget(self.contents_toggle, 8, 0, 1, 3)
 
         # G2: the caveat that only a foreign listing carries. Kept separate
         # from the card's standing blurb so it appears with the listing and
@@ -287,7 +332,7 @@ class ExtractTab(QWidget):
         self.contents_caption.setObjectName("Subtitle")
         self.contents_caption.setWordWrap(True)
         self.contents_caption.setVisible(False)
-        grid.addWidget(self.contents_caption, 8, 0, 1, 3)
+        grid.addWidget(self.contents_caption, 9, 0, 1, 3)
 
         self.contents = _DragOutTree(card, self._drag_mime)
         self.contents.setColumnCount(4)
@@ -302,7 +347,7 @@ class ExtractTab(QWidget):
             self.COL_NAME, QHeaderView.ResizeMode.Stretch)
         self.contents.setVisible(False)
         self.contents.itemChanged.connect(lambda *_: self._refresh_selection())
-        grid.addWidget(self.contents, 9, 0, 1, 3)
+        grid.addWidget(self.contents, 10, 0, 1, 3)
 
         self.extract_selected_button = QPushButton(
             self.tr("Restore selected"), card)
@@ -314,7 +359,7 @@ class ExtractTab(QWidget):
         self.extract_selected_button.setAccessibleDescription(
             self.extract_selected_button.toolTip())
         self.extract_selected_button.clicked.connect(self._emit_selected)
-        grid.addWidget(self.extract_selected_button, 10, 0, 1, 3)
+        grid.addWidget(self.extract_selected_button, 11, 0, 1, 3)
         self.extract_selected_button.setVisible(False)
 
         # Under the list: how to use it, and (in place of that) why a drag was refused. Never a dialog.
@@ -323,17 +368,23 @@ class ExtractTab(QWidget):
         self.drag_note.setWordWrap(True)
         self.drag_note.setTextFormat(Qt.TextFormat.PlainText)
         self.drag_note.setVisible(False)
-        grid.addWidget(self.drag_note, 11, 0, 1, 3)
+        grid.addWidget(self.drag_note, 12, 0, 1, 3)
         self._drag_stages: list[tuple[Path, float]] = []     # (staging folder, when), oldest first
         sweep_stale_drag_folders(_DRAG_TEMP_ROOT)
         app = QApplication.instance()
         if app is not None:
             app.aboutToQuit.connect(self.cleanup_drag)
+            app.aboutToQuit.connect(self._stop_compare_on_quit)
 
         self._set_contents_open(False)
+        self._refresh_compare_button()
 
         column.addWidget(card)
         column.addStretch(1)
+        self._scroll.setWidget(page)
+        outer.addWidget(self._scroll)
+        # What the tab needed before it scrolled, with both lists closed: still its smallest size (see minimumSizeHint).
+        self._closed_height = page.minimumSizeHint().height()
 
         self.archive_edit.textChanged.connect(self._revalidate)
         self.dest_edit.textChanged.connect(self._revalidate)
@@ -342,6 +393,13 @@ class ExtractTab(QWidget):
         self.setTabOrder(self.dest_edit, dest_browse)
         self.setTabOrder(dest_browse, self.start_button)
         self.setTabOrder(self.start_button, self.verify_button)
+        self.setTabOrder(self.verify_button, self.compare_button)
+
+    def minimumSizeHint(self) -> QSize:                  # noqa: N802 (Qt name)
+        """As wide as the card needs (it does not scroll sideways), and as tall as it is with its lists closed: the
+        lists and a comparison's result scroll instead of pushing the window taller."""
+        inner = self._scroll.widget().minimumSizeHint()
+        return QSize(inner.width(), min(inner.height(), self._closed_height))
 
     # G1: `extract()` has always been able to hand anything to `7z x`. The only
     # thing stopping people was this filter. Ours first, because that is the
@@ -417,6 +475,9 @@ class ExtractTab(QWidget):
         self._split_parts = part_paths(archive) if split else []
         ours = exists and (locked or split or is_excmp(archive))
         self._ours = ours
+        if self._compare_for is not None and archive != self._compare_for:
+            self._clear_compare()                # the panel was about another archive
+        self._refresh_compare_button()
 
         # Verify means "compare against the ledger". A foreign archive has
         # none, so the button is off AND says why - a greyed control that never
@@ -559,12 +620,317 @@ class ExtractTab(QWidget):
                 self._emit_request()
             elif self._password and pending == "verify":
                 self._emit_verify()
+            elif self._password and pending == "compare" and self._compare_wanted:
+                wanted, self._compare_wanted = self._compare_wanted, None
+                self.start_compare(*wanted)
             return
         if archive.is_file():
             self._start_foreign_listing(archive)
 
     def current_password(self) -> str | None:
         return self._password
+
+    # -- compare with a folder -----------------------------------------------------------------------------------------
+    def _build_compare_panel(self, card: QWidget) -> QWidget:
+        """The comparison's place in the card, hidden until one is asked for: a sentence, a line of detail, a bar while
+        it runs, and the files that differ. It is said here, in the tab; never in a dialog."""
+        self.compare_panel = panel = QWidget(card)
+        panel.setObjectName("Plain")                 # a layout-only container: the card's own surface shows through
+        panel.setAccessibleName(self.tr("Comparison with a folder"))
+        box = QVBoxLayout(panel)
+        box.setContentsMargins(0, 4, 0, 4)
+        box.setSpacing(8)
+
+        divider = QFrame(panel)
+        divider.setObjectName("Divider")
+        divider.setFixedHeight(1)
+        box.addWidget(divider)
+
+        self.compare_headline = QLabel("", panel)
+        self.compare_headline.setObjectName("Verdict")
+        self.compare_headline.setWordWrap(True)
+        self.compare_headline.setTextFormat(Qt.TextFormat.PlainText)
+        box.addWidget(self.compare_headline)
+
+        self.compare_detail = QLabel("", panel)
+        self.compare_detail.setObjectName("Subtitle")
+        self.compare_detail.setWordWrap(True)
+        self.compare_detail.setTextFormat(Qt.TextFormat.PlainText)
+        box.addWidget(self.compare_detail)
+
+        self.compare_progress = QProgressBar(panel)
+        self.compare_progress.setRange(0, 100)
+        self.compare_progress.setTextVisible(False)
+        self.compare_progress.setAccessibleName(self.tr("Comparison progress"))
+        box.addWidget(self.compare_progress)
+
+        # Only when it cannot tell which folder was archived: the two readings, as two buttons.
+        self.compare_this_button = QPushButton("", panel)
+        self.compare_inner_button = QPushButton("", panel)
+        self.compare_this_button.clicked.connect(lambda: self._compare_again("inside"))
+        self.compare_inner_button.clicked.connect(lambda: self._compare_again("parent"))
+        choice = QHBoxLayout()
+        choice.addWidget(self.compare_this_button)
+        choice.addWidget(self.compare_inner_button)
+        choice.addStretch(1)
+        box.addLayout(choice)
+
+        self.compare_list = QTreeWidget(panel)
+        self.compare_list.setColumnCount(4)
+        self.compare_list.setHeaderLabels([self.tr("File"), self.tr("What is different"),
+                                           self.tr("In the archive"), self.tr("In the folder")])
+        self.compare_list.setRootIsDecorated(False)
+        self.compare_list.setAlternatingRowColors(True)
+        self.compare_list.setUniformRowHeights(True)
+        self.compare_list.setMaximumHeight(_COMPARE_LIST_HEIGHT)
+        self.compare_list.setTextElideMode(Qt.TextElideMode.ElideMiddle)
+        self.compare_list.setAccessibleName(self.tr("Files that differ"))
+        header = self.compare_list.header()
+        header.setStretchLastSection(False)
+        header.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
+        for col in (1, 2, 3):
+            header.setSectionResizeMode(col, QHeaderView.ResizeMode.ResizeToContents)
+        box.addWidget(self.compare_list)
+
+        self.compare_more = QLabel("", panel)
+        self.compare_more.setObjectName("Subtitle")
+        self.compare_more.setWordWrap(True)
+        self.compare_more.setTextFormat(Qt.TextFormat.PlainText)
+        box.addWidget(self.compare_more)
+
+        for part in (self.compare_progress, self.compare_this_button, self.compare_inner_button,
+                     self.compare_list, self.compare_more):
+            part.setVisible(False)
+        panel.setVisible(False)
+        return panel
+
+    def is_comparing(self) -> bool:
+        return self._compare_worker is not None
+
+    def _refresh_compare_button(self) -> None:
+        """One button, two jobs: it asks for a folder, and while a comparison runs it stops it."""
+        button = self.compare_button
+        if self._compare_worker is not None:
+            button.setText(self.tr("Stop comparing"))
+            tip = self.tr("Stop the comparison. Nothing has been changed.")
+            button.setEnabled(True)
+        else:
+            button.setText(self.tr("Compare with a folder…"))
+            exists = Path(self.archive_edit.text().strip('" ')).is_file()
+            button.setEnabled(bool(self._ours and exists))
+            tip = self.tr(
+                "Check whether a folder still holds exactly the files in this archive. Each file in the folder is "
+                "read and checked against the archive’s saved fingerprints (SHA-256). Nothing is restored and "
+                "nothing is changed.") if self._ours or not exists else self.tr(
+                "Only ExtremeCompressor archives can be compared with a folder: this one carries no saved "
+                "fingerprints to check against.")
+        button.setToolTip(tip)
+        button.setAccessibleDescription(tip)
+
+    def _compare_clicked(self) -> None:
+        if self._compare_worker is not None:
+            self.stop_compare()
+            return
+        start = (str(self._compare_folder) if self._compare_folder else
+                 self.dest_edit.text().strip('" ') or str(Path.home()))
+        name = QFileDialog.getExistingDirectory(self, self.tr("Folder to compare with the archive"), start)
+        if name:
+            self.start_compare(Path(name))
+
+    def start_compare(self, folder: Path, layout: str = "auto") -> bool:
+        """Compare ``folder`` with the chosen archive, off this thread. False when there is nothing to start."""
+        from ..queue_manager import CompareWorker
+
+        archive = Path(self.archive_edit.text().strip('" '))
+        if self._compare_worker is not None or not archive.is_file() or not self._ours:
+            return False
+        folder = Path(folder)
+        if self._needs_password():
+            self._compare_wanted = (folder, layout)
+            self._ask_password("compare", archive)
+            return False
+        self._compare_run += 1
+        self._compare_for, self._compare_folder = archive, folder
+        # The password is for this one comparison, as it is for one job: handed over, then forgotten here.
+        password, self._password = self._password, None
+        self._compare_worker = CompareWorker(self._compare_run, archive, folder, password, self._temp_dir,
+                                             self._compare_signals, layout, COMPARE_ROWS)
+        self._show_compare(self.tr("Comparing with “%s”…") % (folder.name or str(folder)),
+                           self.tr("Reading the folder…"), "")
+        self.compare_progress.setValue(0)
+        self.compare_progress.setVisible(True)
+        self._refresh_compare_button()
+        self._compare_pool.start(self._compare_worker)
+        return True
+
+    def _compare_again(self, layout: str) -> None:
+        if self._compare_folder is not None:
+            self.start_compare(self._compare_folder, layout)
+
+    def stop_compare(self, wait_ms: int = 0) -> None:
+        """Stop a running comparison. With ``wait_ms`` (the window is closing) wait that long for it to stop, and
+        want no more news from it; without, the tab says "stopped" when the worker reports back."""
+        worker = self._compare_worker
+        if worker is not None:
+            worker.cancel()
+            self.compare_button.setEnabled(False)            # until it has really stopped
+        if wait_ms:
+            self._compare_pool.waitForDone(wait_ms)
+            self._compare_run += 1
+            self._compare_worker = None
+            self._refresh_compare_button()
+
+    def _stop_compare_on_quit(self) -> None:
+        self.stop_compare(wait_ms=5000)
+
+    def _clear_compare(self) -> None:
+        """Forget the comparison on screen (another archive was chosen) and stop one that is still running."""
+        if self._compare_worker is not None:
+            self._compare_worker.cancel()
+            self._compare_worker = None
+        self._compare_run += 1                               # late news from the old run is not wanted
+        self._compare_for = None
+        self._compare_wanted = None
+        self.compare_list.clear()
+        self.compare_panel.setVisible(False)
+        self._refresh_compare_button()
+
+    def _show_compare(self, headline: str, detail: str, tone: str) -> None:
+        from ..theme import repolish
+
+        self.compare_headline.setText(headline)
+        self.compare_headline.setProperty("tone", tone)
+        repolish(self.compare_headline)
+        self.compare_detail.setText(detail)
+        self.compare_detail.setVisible(bool(detail))
+        # A screen reader that lands on the panel hears the answer, not just "frame".
+        self.compare_panel.setAccessibleDescription(headline)
+        for part in (self.compare_progress, self.compare_this_button, self.compare_inner_button,
+                     self.compare_list, self.compare_more):
+            part.setVisible(False)
+        self.compare_list.clear()
+        self.compare_panel.setVisible(True)
+
+    def _compare_ended(self, run: int) -> bool:
+        """Bookkeeping for news from run ``run``. False when it is an old run nobody is waiting for."""
+        if run != self._compare_run:
+            return False
+        self._compare_worker = None
+        self._refresh_compare_button()
+        return True
+
+    def _on_compare_progress(self, run: int, done: int, total: int, pct: float) -> None:
+        if run != self._compare_run or self._compare_worker is None:
+            return
+        self.compare_progress.setValue(int(pct))
+        self.compare_detail.setText(self.tr("%s of %s files checked") % (f"{done:,}", f"{total:,}"))
+        self.compare_detail.setVisible(True)
+
+    def _on_compare_cancelled(self, run: int) -> None:
+        if self._compare_ended(run):
+            self._show_compare(self.tr("Comparison stopped. Nothing was changed."), "", "")
+
+    def _on_compare_failed(self, run: int, kind: str, message: str, top: str) -> None:
+        if not self._compare_ended(run):
+            return
+        folder = self._compare_folder
+        if kind == "password" and folder is not None:
+            # The password given did not open it: say so, ask again, then carry on with the same folder.
+            self._show_compare(self.tr("That password did not open the archive, so nothing was compared."), "", "warn")
+            self._compare_wanted = (folder, "auto")
+            self._ask_password("compare", self._compare_for or Path(self.archive_edit.text().strip('" ')))
+            return
+        if kind == "ambiguous" and folder is not None:
+            self._show_compare(
+                self.tr("Which folder was archived? “%(folder)s” holds files from this archive, and so does the "
+                        "“%(top)s” folder inside it.") % {"folder": folder.name, "top": top},
+                self.tr("Nothing has been compared yet."), "warn")
+            self.compare_this_button.setText(self.tr("“%s” itself") % folder.name)
+            self.compare_this_button.setAccessibleDescription(
+                self.tr("Compare the folder you chose, as the folder that was archived"))
+            self.compare_inner_button.setText(self.tr("The “%s” folder inside it") % top)
+            self.compare_inner_button.setAccessibleDescription(
+                self.tr("Compare the folder inside the one you chose, as the folder that was archived"))
+            self.compare_this_button.setVisible(True)
+            self.compare_inner_button.setVisible(True)
+            return
+        self._show_compare(self.tr("Could not compare: %s") % _breakable(message.rstrip(".")),
+                           self.tr("Nothing was changed."), "danger")
+
+    def _on_compare_done(self, run: int, result: object) -> None:
+        if not self._compare_ended(run):
+            return
+        from excmp import compare as cmp
+
+        how = (self.tr("the archived folder itself") if result.layout == cmp.INSIDE
+               else self.tr("the folder that holds what was archived"))
+        detail = []
+        if not result.identical:
+            detail.append(self.tr("%s file matches.") % f"{result.same:,}" if result.same == 1
+                          else self.tr("%s files match.") % f"{result.same:,}")
+        if not result.complete:
+            detail.append(self.tr("Not everything could be compared, so this is not a full answer."))
+        detail.append(self.tr("Compared with %(folder)s (%(how)s).") % {"folder": _breakable(result.folder), "how": how})
+        detail.extend(result.notes)
+        detail.append(self.tr("Nothing was changed."))
+        self._show_compare(result.summary(), " ".join(detail),
+                           "ok" if result.identical else "warn")
+
+        shown = result.entries[:COMPARE_ROWS]
+        for entry in shown:
+            self._add_compare_row(entry, cmp)
+        if shown:
+            # As tall as its rows, up to the cap: three differences do not get a box sized for seven.
+            tree = self.compare_list
+            rows = tree.header().sizeHint().height() + len(shown) * tree.sizeHintForRow(0) + 2 * tree.frameWidth()
+            tree.setFixedHeight(min(_COMPARE_LIST_HEIGHT, rows + 2))
+        self.compare_list.setVisible(bool(shown))
+        more = len(result.entries) - len(shown) + result.not_listed
+        if more:
+            self.compare_more.setText(self.tr(
+                "…and %s more that are not listed here. The command line lists them all: "
+                "excmp compare ARCHIVE FOLDER --limit 0") % f"{more:,}")
+            self.compare_more.setVisible(True)
+
+    def _add_compare_row(self, entry, cmp) -> None:
+        dash = "—"
+        in_archive = fmt_size(entry.archive_size) if entry.archive_size is not None else dash
+        in_folder = fmt_size(entry.folder_size) if entry.folder_size is not None else dash
+        if entry.status == cmp.CHANGED:
+            what = {cmp.NEWER_FOLDER: self.tr("Different, newer in the folder"),
+                    cmp.NEWER_ARCHIVE: self.tr("Different, newer in the archive"),
+                    cmp.NEWER_NEITHER: self.tr("Different, same date")}.get(entry.newer, self.tr("Different"))
+            said = self.tr("different. %(a)s in the archive, %(f)s in the folder.") % {"a": in_archive, "f": in_folder}
+            if entry.archive_size == entry.folder_size:
+                said += " " + self.tr("Same size, different content.")
+            said += {cmp.NEWER_FOLDER: " " + self.tr("The folder’s copy is newer."),
+                     cmp.NEWER_ARCHIVE: " " + self.tr("The archive’s copy is newer."),
+                     cmp.NEWER_NEITHER: " " + self.tr("Both have the same date and time, so the content changed "
+                                                      "without the date changing.")}.get(entry.newer, "")
+        elif entry.status == cmp.MISSING:
+            what = self.tr("Missing from the folder")
+            said = (self.tr("an empty folder that is missing from the folder.") if entry.is_dir
+                    else self.tr("missing from the folder. %s in the archive.") % in_archive)
+        elif entry.status == cmp.EXTRA:
+            what = self.tr("Only in the folder")
+            said = (self.tr("an empty folder that is only in the folder, not in the archive.") if entry.is_dir
+                    else self.tr("only in the folder, not in the archive. %s.") % in_folder)
+        else:
+            what = self.tr("Could not be read")
+            said = self.tr("could not be read, so it was not compared: %s.") % (entry.detail or self.tr("no reason given"))
+        if entry.is_dir:
+            in_archive = in_folder = dash
+        item = QTreeWidgetItem(self.compare_list)
+        item.setText(0, entry.name)
+        item.setText(1, what)
+        item.setText(2, in_archive)
+        item.setText(3, in_folder)
+        item.setTextAlignment(2, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        item.setTextAlignment(3, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        spoken = f"{entry.name}: {said}"
+        for col in range(4):
+            item.setToolTip(col, spoken)
+        item.setData(0, Qt.ItemDataRole.AccessibleTextRole, spoken)
 
     # -- rendering ---------------------------------------------------------
     def _apply_listing(self, listing) -> None:
@@ -867,6 +1233,7 @@ class ExtractTab(QWidget):
         # it for.
         self._password = None
         self._pending = None
+        self._clear_compare()
         self.archive_edit.setText(str(path))
         if not self.dest_edit.text():
             self.dest_edit.setText(str(self._suggest_destination(Path(path))))

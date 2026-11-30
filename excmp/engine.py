@@ -25,6 +25,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path, PurePath
 
+from . import compare as _compare
 from . import jpeg
 from . import sharedread
 # Imported as a module as well as by name: `write_container` reads the cap from
@@ -34,6 +35,7 @@ from . import manifest as _manifest
 from .analyzer import (Category, FileInfo, analyze_tree, analyze_tree_safe,
                        describe_unreadable, iter_empty_dirs)
 from .atomic import atomic_write_text, publish
+from .compare import FolderComparison
 from .estimate import estimate_size
 from .manifest import (MANIFEST_NAME, ContainerError, Manifest, StageRecord,
                        _read_manifest, declared_total, extract_stored,
@@ -2121,6 +2123,67 @@ def verify_archive(archive: Path, ctx: StageContext,
         source_missing=check.missing,
         source_extra=check.extra,
     )
+
+
+def compare_folder(archive: Path, folder: Path, ctx: StageContext,
+                   password: str | None = None, *,
+                   keyfile: Path | None = None,
+                   layout: str = _compare.AUTO,
+                   on_entry=None, on_progress=None,
+                   max_listed: int = _compare.MAX_LISTED) -> FolderComparison:
+    """Is ``folder`` still exactly what is inside ``archive``? Read-only on both sides.
+
+    The other question from :func:`verify_archive`. That one asks whether the archive can still produce its bytes,
+    and has to restore all of them to answer. This one asks whether a folder on disk still *is* those bytes, and the
+    ledger already holds each file's size and SHA-256, so **the archive's data is never unpacked**: the manifest is
+    read (a zip-directory read and one JSON parse) and then only the folder is, each file once, in pieces.
+
+    It is ``verify --deep --source`` made into its own verb, with what that could not say: which file differs and by
+    how much, which copy is newer, which files could not be read at all (a locked file is not a changed file), and
+    whether the answer covers everything. ``folder`` may be the folder that was archived or the folder that holds it
+    (:data:`excmp.compare.INSIDE` and ``PARENT``); see :func:`excmp.compare.resolve_layout` for how that is told
+    apart, and :class:`excmp.compare.AmbiguousFolderError` for when it cannot be.
+
+    Only one of ours can be compared: somebody else's archive has no ledger, and that is refused in plain words
+    (:class:`ContainerError`) instead of being answered from a CRC-32. A password-protected archive raises
+    :class:`EncryptedArchiveError` without its password, as every other reader does.
+
+    Progress is reported as ``ctx.progress_cb("compare", percent of the archive's bytes accounted for)``, and richer
+    through ``on_progress``; ``ctx.cancel`` stops it mid-file with ``StageError("compare: cancelled")``. Nothing is
+    left in ``ctx.temp_dir``: a split or encrypted archive is joined or decrypted there to reach its manifest, and that
+    copy is removed before the folder is read.
+    """
+    archive, folder = Path(archive), Path(folder)
+    if not archive.is_file():
+        raise ContainerError(f"{archive} does not exist")
+    if not folder.is_dir():
+        raise ValueError(f"{folder} is not a folder")
+    if ctx.cancel.is_set():
+        raise StageError("compare: cancelled")
+    ctx.temp_dir.mkdir(parents=True, exist_ok=True)
+    with opened_for_reading(archive, ctx, password, keyfile) as opened:
+        if not is_excmp(opened):
+            raise ContainerError(
+                f"{archive.name} was not made by ExtremeCompressor, so it holds no saved fingerprints to compare a "
+                f"folder with. Restore it to a new folder and compare the two folders instead")
+        with zipfile.ZipFile(opened) as zf:
+            manifest = _read_manifest(zf, opened)
+
+    def progress(done: int, total: int, done_bytes: int, total_bytes: int) -> None:
+        if total_bytes:
+            pct = 100.0 * done_bytes / total_bytes
+        else:
+            pct = 100.0 * done / total if total else 100.0
+        ctx.progress_cb("compare", min(100.0, pct))
+        if on_progress is not None:
+            on_progress(done, total, done_bytes, total_bytes)
+
+    result = _compare.compare_ledger(
+        manifest.inputs, manifest.dirs, folder, layout=layout,
+        cancel=ctx.cancel, pause=ctx.pause, on_entry=on_entry,
+        on_progress=progress, max_listed=max_listed)
+    result.archive = archive
+    return result
 
 
 #: I11: seconds between the self-test's "still running" reports.

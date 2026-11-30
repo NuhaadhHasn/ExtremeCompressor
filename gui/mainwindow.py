@@ -1695,6 +1695,7 @@ class MainWindow(QMainWindow):
             event.ignore()
             return
         self.settings_tab.updates.cancel()
+        self.extract_tab.stop_compare(wait_ms=5000)     # a folder comparison reads only; stopping it loses nothing
         self._cancel_after()
         if self._awake_held:
             keep_awake(False)

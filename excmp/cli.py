@@ -1,4 +1,4 @@
-"""Command-line interface: python -m excmp {analyze|compress|extract|list|verify|hash}."""
+"""Command-line interface: python -m excmp {analyze|compress|extract|list|verify|compare|hash}."""
 
 from __future__ import annotations
 
@@ -665,6 +665,106 @@ def cmd_verify(args: argparse.Namespace) -> int:
     return 1 if result.source_changed else 0
 
 
+#: `excmp compare`: the folder differs from the archive. Not 1, which every command uses for "could not be done",
+#: and not 2, which argparse uses for a mistyped command line.
+EXIT_DIFFERENT = 3
+#: `excmp compare`: no difference was found, but some files could not be read, so "identical" was not established.
+EXIT_INCOMPLETE = 4
+
+_COMPARE_LABELS = {"changed": "changed", "missing": "missing", "extra": "only in folder",
+                   "unreadable": "could not read"}
+
+
+def _compare_line(entry) -> str:
+    """One differing file, in words."""
+    label = _COMPARE_LABELS.get(entry.status, entry.status)
+    why = ""
+    if entry.status == "changed":
+        if entry.archive_size != entry.folder_size:
+            why = f"{entry.archive_size:,} bytes in the archive, {entry.folder_size:,} in the folder"
+        else:
+            why = "same size, different content"
+        why += {"folder": "; the folder's copy is newer",
+                "archive": "; the archive's copy is newer",
+                "same": "; same date and time on both"}.get(entry.newer, "")
+    elif entry.status == "unreadable":
+        why = entry.detail
+    elif entry.is_dir:
+        why = "an empty folder"
+    return f"  {label:<15} {entry.name}" + (f"  ({why})" if why else "")
+
+
+def cmd_compare(args: argparse.Namespace) -> int:
+    """Is this folder still exactly what is inside this archive?
+
+    Only the folder is read: the archive's ledger already holds every file's size and SHA-256, so nothing is
+    unpacked and nothing is written.
+    """
+    from . import compare, engine
+    ctx = StageContext(temp_dir=Path(args.temp))
+    ctx.progress_cb = _progress_printer(args)
+    result = engine.compare_folder(Path(args.archive), Path(args.folder), ctx,
+                                   _ask_password(args), keyfile=_keyfile(args),
+                                   layout=args.layout)
+    if _frame.pending:
+        print()
+        _frame.pending = False
+    if result.identical:
+        code = 0
+    elif result.differences:
+        code = EXIT_DIFFERENT
+    else:
+        code = EXIT_INCOMPLETE
+
+    if args.json:
+        print(json.dumps({
+            "archive": str(result.archive),
+            "folder": str(result.folder),
+            "layout": result.layout,
+            "identical": result.identical,
+            "complete": result.complete,
+            "summary": result.summary(),
+            "totals": {
+                "in_archive": result.files_in_archive,
+                "same": result.same,
+                "changed": result.changed,
+                "missing": result.missing,
+                "only_in_folder": result.extra,
+                "could_not_be_read": result.unreadable,
+                "empty_folders_missing": result.missing_dirs,
+                "empty_folders_only_in_folder": result.extra_dirs,
+            },
+            "entries": [{"name": e.name, "status": e.status, "archive_size": e.archive_size,
+                         "folder_size": e.folder_size, "newer": e.newer, "detail": e.detail,
+                         "is_dir": e.is_dir} for e in result.entries],
+            "not_listed": result.not_listed,
+            "not_part_of_the_archive": result.outside,
+            "links_not_followed": result.links_skipped,
+            "notes": result.notes,
+            "bytes_read": result.bytes_read,
+            "elapsed_s": round(result.elapsed_s, 1),
+        }, indent=2))
+        return code
+
+    print(result.summary())
+    how = ("the archived folder itself" if result.layout == compare.INSIDE
+           else "the folder that holds what was archived")
+    print(f"  compared with {result.folder} ({how})")
+    if not result.identical:
+        n = result.same
+        print(f"  {n:,} file{'' if n == 1 else 's'} match{'es' if n == 1 else ''}")
+    shown = result.entries if args.limit <= 0 else result.entries[:args.limit]
+    for entry in shown:
+        print(_compare_line(entry))
+    more = len(result.entries) - len(shown) + result.not_listed
+    if more:
+        print(f"  ... and {more:,} more (--limit 0 lists them, --json gives them to a script)")
+    for note in result.notes:
+        print(f"  note: {note}")
+    print(f"  read {_fmt_size(result.bytes_read)} of the folder in {result.elapsed_s:.1f}s; nothing was changed")
+    return code
+
+
 def cmd_hash(args: argparse.Namespace) -> int:
     """SHA-256 for arbitrary files, in ``sha256sum`` layout.
 
@@ -880,6 +980,25 @@ def build_parser() -> argparse.ArgumentParser:
                          "was archived. Implies nothing about the archive "
                          "itself; requires --deep")
     pv.set_defaults(func=cmd_verify)
+
+    pcmp = sub.add_parser("compare", help="say whether a folder still holds exactly the files in an .excmp "
+                                          "archive (reads only the folder; unpacks and writes nothing)")
+    pcmp.add_argument("archive")
+    pcmp.add_argument("folder", help="the folder that was archived, or the folder that holds it")
+    pcmp.add_argument("--layout", choices=["auto", "inside", "parent"], default="auto",
+                      help="how to read FOLDER: 'inside' means it is the folder that was archived, 'parent' "
+                           "means it holds what was archived. The default works it out, and stops with a "
+                           "message when both readings find files")
+    pcmp.add_argument("--limit", type=int, default=20, metavar="N",
+                      help="list at most N differing files (default 20; 0 lists them all). The totals are "
+                           "always exact")
+    pcmp.add_argument("--temp", default=default_tmp)
+    pcmp.add_argument("--json", action="store_true")
+    pcmp.add_argument("--password", action="store_true",
+                      help="prompt for the archive's password")
+    pcmp.add_argument("--keyfile", metavar="FILE",
+                      help="the same file the archive was created with")
+    pcmp.set_defaults(func=cmd_compare)
 
     ph = sub.add_parser("hash", help="SHA-256 of files, in sha256sum layout")
     ph.add_argument("paths", nargs="+")

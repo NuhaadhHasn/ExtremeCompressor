@@ -25,12 +25,15 @@ it.
   in another program, or that changes while it is read, is "could not be compared", never "changed" and never "the same": files
   are read with writers denied, and the open file's size and date are checked before and after. Links (junctions, symbolic
   links) are never followed; a link the archive holds nothing for makes the folder not identical, and archived files behind a
-  link are "not compared". Whether two names are one file is asked of Windows, not worked out from the letters, so a name that
-  only looks the same (`K`, the Kelvin sign, and `k`) is not matched, and two archived names that differ only by capitals are
-  not both matched by one file. A hostile name in an archive is never looked up. Empty folders count. Paths longer than 260
-  characters work. Somebody else's archive has no ledger and is refused in plain words. An independent review found four ways
-  to get a false "identical" (an added link, a sampled folder guess, a file rewritten mid-read, over-eager folding of capitals);
-  each has a test that failed first.
+  link are "not compared". Two names are one only when they differ in capital letters alone AND Windows says they are the same
+  file: so a name that only looks the same (`K`, the Kelvin sign, and `k`) is not matched, an 8.3 alias (`LONGFI~1.TXT`) is not
+  the long name, and two archived names that differ only by capitals are not both matched by one file. Names are paired as each
+  folder is read, with nothing held back, so a renamed folder of any size compares the same. A hostile name in an archive is
+  never looked up. Empty folders count, and one that has been swapped for a link is a difference. Every archived file and empty
+  folder ends with exactly one outcome, and that is counted and checked before any answer is given. Paths longer than 260
+  characters work. Somebody else's archive has no ledger and is refused in plain words. Two independent reviews found five ways
+  to get a false "identical" (an added link, a sampled folder guess, a file rewritten mid-read, over-eager folding of capitals,
+  an empty folder swapped for a junction); each has a test that failed first.
   - Restore tab: **Compare with a folder…**. It runs off the window's thread with a progress bar and "N of M files checked", the
     button becomes **Stop comparing**, and the result is said in the tab (for example "3 files differ, 1 is missing from the
     folder, 2 are only in the folder.") with the differing files in a list. No dialog.
@@ -46,7 +49,9 @@ it.
 - **A file name the console cannot show no longer turns a finished command into an error (2026-11-30).** On a console in the
   Western code page, printing a name such as `K.txt` spelled with the Kelvin sign raised inside `print`; the command line's
   catch-all then printed `error:` and returned 1 for a job that had finished. Such characters are now shown escaped
-  (`K`). Found by running `excmp compare` on such a folder; it applies to every command.
+  (`\u212a`). Found by running `excmp compare` on such a folder; it applies to every command except `hash`, whose lines
+  `sha256sum -c` reads back: an escaped name is not the file's name, so there the error stands. `--json` output was never
+  affected (it is plain ASCII with JSON escapes).
 
 ## [0.1.3] - 2026-11-30
 

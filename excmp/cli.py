@@ -736,6 +736,8 @@ def cmd_compare(args: argparse.Namespace) -> int:
                 "could_not_be_compared": result.unreadable,
                 "empty_folders_missing": result.missing_dirs,
                 "empty_folders_only_in_folder": result.extra_dirs,
+                # archived empty folders behind a link or in a folder that would not open
+                "empty_folders_not_compared": result.unreadable_dirs,
                 # links in the folder that the archive holds nothing for: each is a difference
                 "links_not_compared": result.extra_links,
                 "folders_not_opened": result.folders_unreadable,
@@ -1041,8 +1043,12 @@ def main(argv: list[str] | None = None) -> int:
     _frame.pending = False
     # A file name the console's code page cannot show (found with a Kelvin sign on cp1252, in `compare`) must not
     # raise out of `print`: the catch-all below would call a finished job "error:" and return 1. Such a character is
-    # shown escaped (K) instead. Every command prints file names, so this is set for all of them.
-    for stream in (sys.stdout, sys.stderr):
+    # shown escaped (\u212a) instead. Every command prints file names, so this is set for all of them - except
+    # where stdout is a layout another program reads back: `hash` prints sha256sum lines, and an escaped name is not
+    # the file's name (`sha256sum -c` would not find it). There the old error stands, and nothing wrong is printed.
+    # (`--json` needs neither: it is written in ASCII, with such characters as JSON escapes, which parse back exactly.)
+    exact_names = args.func is cmd_hash
+    for stream in ((sys.stderr,) if exact_names else (sys.stdout, sys.stderr)):
         try:
             stream.reconfigure(errors="backslashreplace")
         except (AttributeError, ValueError, OSError):

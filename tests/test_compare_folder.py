@@ -1091,17 +1091,344 @@ def test_a_wrong_password_leaves_nothing_behind(tmp_path):
 
 
 @windows_only
-def test_a_folder_too_unlike_the_archive_to_hold_back_is_still_never_identical(tmp_path, monkeypatch):
-    """Files under no archived name are held until the end, a bounded number of them. Past that they are reported as
-    met; an archived name that turns out to be one of those is still compared, and the answer is still "different"."""
+def test_a_big_folder_renamed_only_by_capitals_matches_whatever_its_size(tmp_path):
+    """Files under no archived name used to be held back until the end, 50,000 at most; past that a matching folder
+    was reported as different. Names are now paired as each folder is read, so there is no number to pass."""
+    folder = tmp_path / "t"
+    (folder / "data").mkdir(parents=True)
+    ledger = {}
+    for i in range(6):
+        body = f"file {i}".encode()
+        (folder / "data" / f"f{i}.txt").write_bytes(body)
+        ledger[f"t/DATA/f{i}.txt"] = {"size": len(body), "sha256": hashlib.sha256(body).hexdigest()}
+    assert not hasattr(compare, "_HELD"), "there is a hold-back limit again: test it with a small one"
+    result = compare.compare_ledger(ledger, [], folder)
+    assert (result.same, result.extra, result.missing) == (6, 0, 0)
+    assert result.identical and result.case_only == 6
+
+
+# --------------------------------------------------------------------------------------------------------------------
+# second review, 2026-11-30: nothing the archive names may end with no outcome at all
+# --------------------------------------------------------------------------------------------------------------------
+
+def _proj_with_empty_folder(tmp_path: Path, *, nested: bool = False) -> tuple[Path, Path, Path]:
+    """(the folder, its archive, the empty folder in it). ``nested``: the empty folder is `sub/e`, and `sub` holds
+    nothing else."""
+    src = tmp_path / "proj"
+    hollow = src / "sub" / "e" if nested else src / "cache"
+    hollow.mkdir(parents=True)
+    (src / "a.txt").write_text("alpha " * 500, encoding="utf-8")
+    arc = tmp_path / "proj.excmp"
+    engine.compress([src], arc, Profile.FAST, _ctx(tmp_path))
+    return src, arc, hollow
+
+
+def _swap_for_junction(tmp_path: Path, folder: Path) -> Path:
+    """Replace the (empty) ``folder`` with a junction to a folder holding three new files."""
+    import shutil
+
+    import _winapi
+
+    target = tmp_path / "elsewhere"
+    target.mkdir()
+    for i in range(3):
+        (target / f"new{i}.txt").write_text(f"new {i}", encoding="utf-8")
+    shutil.rmtree(folder)
+    _winapi.CreateJunction(str(target), str(folder))
+    return folder
+
+
+@windows_only
+@pytest.mark.parametrize("layout", [compare.AUTO, compare.PARENT])
+def test_an_archived_empty_folder_swapped_for_a_junction_is_a_difference(tmp_path, layout):
+    """It said "Identical: the file matches": the empty folder was neither missing nor there, so nothing was said
+    about it, and the link counted as one the archive accounts for. Archiving the folder again lists four files."""
+    src, arc, hollow = _proj_with_empty_folder(tmp_path)
+    link = _swap_for_junction(tmp_path, hollow)
+    try:
+        folder = src.parent if layout == compare.PARENT else src
+        result = engine.compare_folder(arc, folder, _ctx(tmp_path), layout=layout)
+    finally:
+        os.rmdir(link)
+    assert not result.identical
+    assert result.same == 1 and result.extra_links == 1 and result.differences == 1
+    assert _by_name(result)["proj/cache"].status == compare.LINK
+    assert result.folder_outcomes == {"proj/cache": compare.LINK}
+
+
+@windows_only
+def test_an_archived_empty_folder_behind_a_junction_is_not_passed_over(tmp_path):
+    """`sub/e` was archived empty; `sub` is now a junction. `e` cannot be looked at, and the archive holds no file
+    behind that link, so the link is a difference too."""
+    src, arc, _hollow = _proj_with_empty_folder(tmp_path, nested=True)
+    link = _swap_for_junction(tmp_path, src / "sub")
+    try:
+        result = engine.compare_folder(arc, src, _ctx(tmp_path))
+    finally:
+        os.rmdir(link)
+    assert not result.identical and not result.complete
+    assert result.unreadable_dirs == 1 and result.extra_links == 1
+    entry = _by_name(result)["proj/sub/e/"]
+    assert entry.status == compare.UNREADABLE and entry.is_dir and "link" in entry.detail
+    assert result.summary() == "1 empty folder could not be compared, 1 link in the folder was not compared."
+
+
+@windows_only
+def test_the_swapped_empty_folder_is_not_identical_from_the_command_line(tmp_path, capsys):
+    import json
+
+    from excmp import cli
+
+    src, arc, hollow = _proj_with_empty_folder(tmp_path)
+    link = _swap_for_junction(tmp_path, hollow)
+    try:
+        code = cli.main(["compare", str(arc), str(src), "--json", "--temp", str(tmp_path / "t")])
+    finally:
+        os.rmdir(link)
+    payload = json.loads(capsys.readouterr().out)
+    assert code == cli.EXIT_DIFFERENT
+    assert payload["identical"] is False and payload["totals"]["links_not_compared"] == 1
+
+
+def test_an_archived_empty_folder_that_cannot_be_looked_at_could_not_be_compared(tmp_path, monkeypatch):
+    folder = tmp_path / "proj"
+    (folder / "shut" / "hollow").mkdir(parents=True)
+    (folder / "a.txt").write_bytes(b"x")
+    ledger = {"proj/a.txt": {"size": 1, "sha256": hashlib.sha256(b"x").hexdigest(), "mtime_ns": 1}}
+    real_scandir, real_lstat = os.scandir, os.lstat
+
+    def scandir(path):
+        if str(path).endswith("shut"):
+            raise PermissionError(13, "Access is denied", str(path))
+        return real_scandir(path)
+
+    def lstat(path, *a, **k):
+        if str(path).endswith("hollow"):
+            raise PermissionError(13, "Access is denied", str(path))
+        return real_lstat(path, *a, **k)
+
+    monkeypatch.setattr(compare.os, "scandir", scandir)
+    result = compare.compare_ledger(ledger, ["proj/shut/hollow"], folder)       # its folder will not open
+    assert result.unreadable_dirs == 1 and result.missing_dirs == 0
+    assert not result.complete and not result.identical
+    assert result.folder_outcomes == {"proj/shut/hollow": compare.UNREADABLE}
+
+    monkeypatch.setattr(compare.os, "scandir", real_scandir)
+    monkeypatch.setattr(compare.os, "lstat", lstat)
+    (folder / "shut" / "hollow").rmdir()                 # gone, but asking about it is refused
+    result = compare.compare_ledger(ledger, ["proj/shut/hollow"], folder)
+    assert result.unreadable_dirs == 1 and not result.identical
+
+
+@windows_only
+def test_every_archived_file_and_empty_folder_ends_with_exactly_one_outcome(tmp_path):
+    """The audit: files that match, changed, vanished, sit behind a link or in a folder that is now a link; empty
+    folders that are still there, gone, filled, respelled, swapped for a link, or behind one. Each of them is counted
+    once, whatever happened to it."""
+    import shutil
+
+    import _winapi
+
+    folder = tmp_path / "top"
+    for d in ("keep", "gone", "filled", "Respelled", "swapped", "behind/deep", "files/sub", "linked"):
+        (folder / d).mkdir(parents=True)
+    bodies = {"top/files/same.txt": b"same", "top/files/changed.txt": b"before", "top/files/vanished.txt": b"v",
+              "top/files/sub/CASE.txt": b"case", "top/linked/far.txt": b"far"}
+    for name, body in bodies.items():
+        (tmp_path / name).write_bytes(body)
+    ledger = {name: {"size": len(body), "sha256": hashlib.sha256(body).hexdigest(), "mtime_ns": 1}
+              for name, body in bodies.items()}
+    dirs = ["top/keep", "top/gone", "top/filled", "top/Respelled", "top/swapped", "top/behind/deep"]
+
+    (folder / "files" / "changed.txt").write_bytes(b"after!")
+    (folder / "files" / "vanished.txt").unlink()
+    (folder / "files" / "sub" / "CASE.txt").rename(folder / "files" / "sub" / "case.TXT")
+    (folder / "gone").rmdir()
+    (folder / "filled" / "now.txt").write_bytes(b"new")
+    (folder / "Respelled").rename(folder / "RESPELLED")
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    links = [folder / "swapped", folder / "behind", folder / "linked"]
+    for link in links:
+        shutil.rmtree(link)
+        _winapi.CreateJunction(str(elsewhere), str(link))
+    try:
+        result = compare.compare_ledger(ledger, dirs, folder)
+    finally:
+        for link in links:
+            os.rmdir(link)
+
+    assert result.same + result.changed + result.missing + result.unreadable == len(ledger)
+    assert (result.same, result.changed, result.missing, result.unreadable) == (2, 1, 1, 1)
+    assert result.folder_outcomes == {
+        "top/keep": compare.SAME, "top/gone": compare.MISSING, "top/filled": compare.SAME,
+        "top/Respelled": compare.SAME, "top/swapped": compare.LINK, "top/behind/deep": compare.UNREADABLE}
+    assert (result.missing_dirs, result.unreadable_dirs) == (1, 1)
+    assert result.extra_links == 2, "swapped and behind: the archive holds no FILE behind either"
+    assert result.extra == 1 and not result.identical
+
+
+def test_a_result_that_lost_track_of_an_archived_name_is_an_error_not_an_answer(tmp_path, monkeypatch):
+    """The last line of defence: if some future branch says nothing about an archived file, the comparison fails
+    loudly. It never answers with a file unaccounted for."""
     folder = tmp_path / "t"
     folder.mkdir()
-    body = b"the archived one"
-    for i in range(5):
-        (folder / f"x{i}.txt").write_bytes(b"not archived")
-    (folder / "zZ.txt").write_bytes(body)               # sorts last, and is the archive's zz.txt to Windows
-    monkeypatch.setattr(compare, "_HELD", 2)
-    ledger = {"t/zz.txt": {"size": len(body), "sha256": hashlib.sha256(body).hexdigest()}}
+    ledger = {"t/a.txt": {"size": 1, "sha256": "0" * 64}}
+    monkeypatch.setattr(compare._Run, "_settle", lambda self, name, meta: None)     # a silent branch
+    with pytest.raises(RuntimeError, match="not accounted for"):
+        compare.compare_ledger(ledger, [], folder)
+
+
+# -- 8.3 short names: the same file to Windows, and not the same name ------------------------------------------------
+
+def _short_name_or_skip(path: Path) -> str:
+    """The 8.3 alias Windows gave ``path``, or skip when this volume makes none."""
+    import ctypes
+
+    buf = ctypes.create_unicode_buffer(600)
+    got = ctypes.windll.kernel32.GetShortPathNameW(str(path), buf, 600)
+    short = Path(buf.value).name if got else path.name
+    if short == path.name or not (path.parent / short).exists():
+        pytest.skip("this volume does not make 8.3 short names")
+    return short
+
+
+@windows_only
+def test_a_short_name_alias_is_not_the_same_name(tmp_path):
+    """`LONGFI~1.TXT` opens `LongFileNameHere.txt`, so every lookup agreed they were one file and it was called
+    identical "with different capital letters". A restore would make a file called `LONGFI~1.TXT`: not this folder."""
+    folder = tmp_path / "top"
+    folder.mkdir()
+    body = b"the same bytes " * 30
+    (folder / "LongFileNameHere.txt").write_bytes(body)
+    short = _short_name_or_skip(folder / "LongFileNameHere.txt")
+    ledger = {f"top/{short}": {"size": len(body), "sha256": hashlib.sha256(body).hexdigest()}}
     result = compare.compare_ledger(ledger, [], folder)
-    assert result.same == 1 and result.missing == 0
-    assert result.extra >= 5 and not result.identical
+    assert (result.same, result.missing, result.extra) == (0, 1, 1)
+    assert not result.identical and result.case_only == 0
+
+
+@windows_only
+def test_a_short_name_alias_of_a_folder_is_not_the_same_folder(tmp_path):
+    folder = tmp_path / "top"
+    (folder / "LongDirectoryName").mkdir(parents=True)
+    body = b"inside " * 30
+    (folder / "LongDirectoryName" / "a.txt").write_bytes(body)
+    short = _short_name_or_skip(folder / "LongDirectoryName")
+    meta = {"size": len(body), "sha256": hashlib.sha256(body).hexdigest()}
+    result = compare.compare_ledger({f"top/{short}/a.txt": meta}, [], folder)
+    assert (result.same, result.missing, result.extra) == (0, 1, 1) and not result.identical
+
+    # and seen from the folder that holds it, when the alias is the archived folder's own name
+    holder = tmp_path / "holder"
+    (holder / "LongDirectoryName").mkdir(parents=True)
+    (holder / "LongDirectoryName" / "a.txt").write_bytes(body)
+    short = _short_name_or_skip(holder / "LongDirectoryName")
+    result = compare.compare_ledger({f"{short}/a.txt": meta}, [], holder, layout=compare.PARENT)
+    assert result.same == 0 and result.missing == 1 and not result.identical
+
+
+@windows_only
+def test_two_archived_spellings_of_one_file_are_one_match_and_one_missing(tmp_path):
+    """Neither spelling is the folder's own. The first is that file; the second has no file left, which is missing,
+    not "in a part of the folder that was not compared"."""
+    folder = tmp_path / "proj"
+    folder.mkdir()
+    body = b"only one of these can exist " * 20
+    (folder / "Readme.txt").write_bytes(body)
+    meta = {"size": len(body), "sha256": hashlib.sha256(body).hexdigest()}
+    result = compare.compare_ledger({"proj/README.TXT": dict(meta), "proj/readme.txt": dict(meta)}, [], folder)
+    assert (result.same, result.missing, result.unreadable, result.extra) == (1, 1, 0, 0)
+    assert _by_name(result)["proj/readme.txt"].status == compare.MISSING
+    assert result.complete and not result.identical
+
+
+# -- links on a Python without DirEntry.is_junction, and the read where writers cannot be denied -----------------------
+
+@windows_only
+def test_a_junction_is_recognised_without_the_python_3_12_method(made, tmp_path, monkeypatch):
+    """The source check above pins the word; this one takes the method away. Every directory entry the comparison
+    sees raises AttributeError for `is_junction`, as on Python 3.11, and a junction must still be a link."""
+    import _winapi
+
+    class Entry311:
+        def __init__(self, entry):
+            self._entry = entry
+
+        def __getattr__(self, name):
+            if name == "is_junction":
+                raise AttributeError("'nt.DirEntry' object has no attribute 'is_junction'")
+            return getattr(self._entry, name)
+
+    real_scandir = os.scandir
+
+    class Scan311:
+        def __init__(self, path):
+            self._scan = real_scandir(path)
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            self._scan.close()
+
+        def __iter__(self):
+            return (Entry311(e) for e in self._scan)
+
+    src, arc = made
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "secret.txt").write_text("behind the link", encoding="utf-8")
+    link = src / "elsewhere"
+    _winapi.CreateJunction(str(outside), str(link))
+    monkeypatch.setattr(compare.os, "scandir", Scan311)
+    try:
+        result = engine.compare_folder(arc, src, _ctx(tmp_path))
+    finally:
+        monkeypatch.setattr(compare.os, "scandir", real_scandir)
+        os.rmdir(link)
+    assert result.same == 4 and result.extra == 0 and result.extra_links == 1
+    assert not result.identical
+
+
+def test_where_writers_cannot_be_denied_a_writer_that_restores_the_date_is_still_caught(tmp_path, monkeypatch):
+    """The plain open (not Windows, or the Win32 call could not be made; never the ordinary path on Windows). The
+    date and size come back as they were, so only reading the file a second time can tell."""
+    from excmp import sharedread
+
+    folder = tmp_path / "proj"
+    folder.mkdir()
+    target, ledger = _slow_file(folder)
+    monkeypatch.setattr(compare, "_CHUNK", 4096)
+    stamp = target.stat().st_mtime_ns
+
+    def after(n):
+        if n == 2:
+            with open(target, "r+b") as writer:
+                writer.write(b"\xff")
+            os.utime(target, ns=(stamp, stamp))
+
+    _spy_on_reads(monkeypatch, [], after, how=sharedread.PLAIN)
+    result = compare.compare_ledger(ledger, [], folder)
+    assert result.same == 0 and result.unreadable == 1, "a rewritten file was called the same"
+    assert "changed while it was being read" in result.entries[0].detail
+
+
+@windows_only
+def test_capitals_are_still_paired_on_a_file_system_that_numbers_nothing(made, tmp_path, monkeypatch):
+    """exFAT and FAT give files no identity to compare. The real names are asked for instead, and the answers are the
+    same: a folder and a file renamed only by capitals match, and a short-name alias still does not."""
+    monkeypatch.setattr(compare, "_identity", lambda st: None)
+    src, arc = made
+    (src / "a.txt").rename(src / "A.TXT")
+    src.rename(tmp_path / "PHOTOS")
+    result = engine.compare_folder(arc, tmp_path, _ctx(tmp_path), layout=compare.PARENT)
+    assert (result.same, result.missing, result.extra) == (4, 0, 0) and result.case_only == 1
+
+    folder = tmp_path / "top"
+    folder.mkdir()
+    body = b"the same bytes " * 30
+    (folder / "LongFileNameHere.txt").write_bytes(body)
+    short = _short_name_or_skip(folder / "LongFileNameHere.txt")
+    ledger = {f"top/{short}": {"size": len(body), "sha256": hashlib.sha256(body).hexdigest()}}
+    assert compare.compare_ledger(ledger, [], folder).same == 0

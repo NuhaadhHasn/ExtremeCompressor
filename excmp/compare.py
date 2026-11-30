@@ -7,13 +7,19 @@ read, each file once, in pieces.
 A wrong "identical" is the one answer this must never give, and every rule below exists because a reviewer produced
 one (2026-11-30):
 
-**The file system decides what a name is, never this module.** Two names are the same file when Windows says so:
-the folder is walked, a walked file whose name is in the ledger letter for letter is that file, and for whatever is
-left the archive's name is looked up on disk and the *real* name of what was found is read back
-(``os.path.realpath``) and checked to be the same file (``os.path.samestat``). Lower-casing names here folded
-``K`` (the Kelvin sign) into ``k``, which NTFS holds as two files, and reported a file that did not exist as
-matching. Walking first also settles what looking names up cannot: ``Readme.txt`` and ``README.TXT`` in one ledger
-both resolve to the single file a Windows folder can hold, and one of them is in truth missing.
+**A name in the folder is an archived name when it is that name letter for letter, or when two things are both
+true: the names differ in capital letters only, and the file system says they are one file.** Neither half is
+enough alone. Lower-casing by itself folded ``K`` (the Kelvin sign) into ``k``, which NTFS holds as two files, and
+called a file that did not exist a match. Asking the file system by itself took ``LONGFI~1.TXT`` for
+``LongFileNameHere.txt``, because an 8.3 alias opens the same file; a restore would create the alias as a name of
+its own. So the folder is walked, each real entry is paired with at most one archived name as its folder is read
+(nothing is held back for later, so there is no limit to pass), and what the archive names and the walk did not meet
+is missing: ``README.TXT`` in a ledger that also holds ``Readme.txt``, in a folder that can hold only one of them.
+
+**Everything the archive names ends with exactly one outcome.** Every file, and every folder it recorded as empty:
+the same, changed, missing, not compared, or a link. A count is kept and checked before any answer is given; a
+branch that says nothing about an archived name is an error, never an "identical" (an empty folder swapped for a
+junction once fell through such a branch).
 
 **Links are never followed, and a link nobody accounts for is a difference.** A junction or symbolic link in the
 folder leads somewhere that is not the folder, so nothing behind it is listed or read. The archiver *does* follow
@@ -77,12 +83,6 @@ _PROGRESS_EVERY_S = 0.1
 #: FAT stores modified times to 2 seconds, so a copy restored onto it can be that far from the recorded time: a gap
 #: this small names neither side as newer. Only an exact match is called "the same date".
 _MTIME_SLACK_NS = 2 * 10**9
-#: Files (and empty folders) found in the folder under no archived name are held back, this many at most, until the
-#: whole folder has been seen: an archived name may yet turn out to be one of them, spelled differently. Past this
-#: the folder is so unlike the archive that the answer is "different" whatever a few spellings turn out to be, and
-#: the rest are reported as they are met.
-_HELD = 50_000
-
 _REPARSE_POINT = 0x400
 #: The "name surrogate" bit of a reparse tag: the entry stands for another place (a symbolic link, a junction, a
 #: mount point). A OneDrive placeholder or a deduplicated file is a reparse point too, but it is its own content.
@@ -138,6 +138,12 @@ class FolderComparison:
     #: Empty folders the archive records that the folder lacks, and empty folders only the folder has.
     missing_dirs: int = 0
     extra_dirs: int = 0
+    #: Empty folders the archive records that could not be looked at (behind a link, or in a folder that would not
+    #: open). Like ``unreadable``: not a difference, and not a match.
+    unreadable_dirs: int = 0
+    #: What became of each folder the archive records as empty: ``SAME`` (it is there; if it holds files now, they
+    #: are listed as only in the folder), ``MISSING``, ``UNREADABLE`` or ``LINK``. Every one of them is in here.
+    folder_outcomes: dict[str, str] = field(default_factory=dict)
     #: Links in the folder that the archive does not account for. Each one is a difference.
     extra_links: int = 0
     #: Files that match but are spelled differently in the folder, as far as Windows is concerned the same name
@@ -164,7 +170,7 @@ class FolderComparison:
     @property
     def complete(self) -> bool:
         """Every file of the archive and of the folder was really compared."""
-        return not (self.unreadable or self.folders_unreadable)
+        return not (self.unreadable or self.unreadable_dirs or self.folders_unreadable)
 
     @property
     def identical(self) -> bool:
@@ -193,6 +199,7 @@ class FolderComparison:
         say(self.unreadable, "could not be compared", "could not be compared")
         also(self.missing_dirs, "empty folder", "is missing from the folder", "are missing from the folder")
         also(self.extra_dirs, "empty folder", "is only in the folder", "are only in the folder")
+        also(self.unreadable_dirs, "empty folder", "could not be compared", "could not be compared")
         also(self.extra_links, "link", "in the folder was not compared", "in the folder were not compared")
         also(self.folders_unreadable, "folder", "could not be opened", "could not be opened")
         return ", ".join(parts) + "."
@@ -218,6 +225,13 @@ def _is_link(st: os.stat_result) -> bool:
         return True
     return bool(getattr(st, "st_file_attributes", 0) & _REPARSE_POINT
                 and getattr(st, "st_reparse_tag", 0) & _NAME_SURROGATE)
+
+
+def _case_only(a: str, b: str) -> bool:
+    """Do two names differ in capital letters and in nothing else? Letter for letter, so the same length: an 8.3
+    alias (``LONGFI~1.TXT``) is another spelling altogether, not a difference of capitals. Never enough by itself to
+    call two names one file (it calls the Kelvin sign a ``k``); the file system has to agree."""
+    return len(a) == len(b) and a.lower() == b.lower()
 
 
 def _identity(st: os.stat_result) -> tuple[int, int] | None:
@@ -369,8 +383,6 @@ class _Run:
         self.max_listed = max_listed
         self.result = FolderComparison(folder=Path(folder), layout=layout, files_in_archive=len(ledger))
         self.pending = set(ledger)                       # archived names not met in the folder yet
-        self.dirs = set(dirs)
-        self.pending_dirs = set(dirs)
         # An archive made before K2 records neither modified times nor empty folders: an empty folder in the tree
         # then says nothing about a difference.
         first = next(iter(ledger.values()), {})
@@ -378,21 +390,25 @@ class _Run:
         tops = _tops(ledger, dirs)
         self.top_names = set(tops)
         self.inside = layout == INSIDE
+        self.drop = 1 if self.inside else 0
         self.prefix = next(iter(tops)) + "/" if self.inside else ""
-        self.pending_dirs.discard(self.prefix.rstrip("/"))       # the archived folder itself is the one given
+        # The folders the archive records as empty. The archived folder itself is the one given, not one of them.
+        self.dirs = set(dirs) - {self.prefix.rstrip("/")} if self.inside else set(dirs)
+        self.pending_dirs = set(self.dirs)
         self.total_bytes = sum(meta["size"] for meta in ledger.values())
         self.bytes_done = 0
         self.files_done = 0
         self._last_tick = 0.0
-        # Found in the folder under no archived name, held until the end (see `_HELD`): archive name -> path.
-        self._held: dict[str, str] = {}
-        self._held_dirs: set[str] = set()
-        self._overflowed = False
+        # Lowered archive name -> the archive's own spellings of it, in the archive's order. Only ever a hint to
+        # where a differently capitalised name might be: the file system has the last word (`_is_same`).
+        self._by_fold: dict[str, list[str]] | None = None
+        self._dirs_by_fold: dict[str, list[str]] | None = None
         self._links: dict[str, tuple[int, int] | None] = {}      # link's name as an archive name -> its identity
-        self._accounted: set[str] = set()                        # links the archive has files behind
-        self._blocked: set[str] = set()                          # folders that could not be opened
-        self._dir_states: dict[tuple[str, ...], str] = {}
-        self._root_real: str | None = None
+        self._accounted: set[str] = set()                        # links the archive has FILES behind
+        self._reported: set[str] = set()                         # links already reported, as an empty folder's fate
+        self._blocked: set[str] = set()                          # folders that could not be opened, by name ...
+        self._blocked_ids: set[tuple[int, int]] = set()          # ... and by what the file system calls them
+        self._dir_states: dict[tuple[str, ...], tuple[str, os.stat_result | None]] = {}
         self._respelled: dict[str, str] = {}                     # a top entry's own spelling -> the archive's
 
     # -- plumbing ----------------------------------------------------------------------------------------------------
@@ -422,8 +438,10 @@ class _Run:
             elif entry.is_dir:
                 if entry.status == MISSING:
                     r.missing_dirs += 1
-                else:
+                elif entry.status == EXTRA:
                     r.extra_dirs += 1
+                else:
+                    r.unreadable_dirs += 1
             elif entry.status == CHANGED:
                 r.changed += 1
             elif entry.status == MISSING:
@@ -439,10 +457,20 @@ class _Run:
         if self.on_entry is not None:
             self.on_entry(entry)
 
+    def _folder_is(self, name: str, outcome: str, detail: str = "") -> None:
+        """Record what became of a folder the archive holds as empty, and report it unless it is simply there."""
+        self.pending_dirs.discard(name)
+        self.result.folder_outcomes[name] = outcome
+        if outcome == LINK:
+            self.emit(CompareEntry(name, LINK, detail=detail))
+        elif outcome != SAME:
+            self.emit(CompareEntry(name + "/", outcome, detail=detail, is_dir=True))
+
     # -- the walk ----------------------------------------------------------------------------------------------------
     def _scope(self) -> dict[tuple[int, int] | str, str] | None:
         """``PARENT`` only: which of the folder's own entries are the archived things. Asked of the file system, by
-        looking each archived top name up: an entry is one of them when it is the same file, however it is spelled."""
+        looking each archived top name up: an entry is one of them when it is the same file under the same name,
+        capital letters aside."""
         if self.inside:
             return None
         scope: dict[tuple[int, int] | str, str] = {}
@@ -467,7 +495,18 @@ class _Run:
             ident = _identity(os.lstat(entry.path))
         except OSError:
             return None
-        return scope.get(ident) if ident is not None else None
+        if ident is not None:
+            top = scope.get(ident)
+            # The same folder to Windows is not enough: `LONGDI~1` is the same folder as `LongDirectoryName`.
+            return top if top is not None and _case_only(entry.name, top) else None
+        for top in self.top_names:                       # a file system that numbers nothing: ask for the real names
+            if _case_only(entry.name, top):
+                try:
+                    if os.path.realpath(os.path.join(self.root, top)) == os.path.realpath(entry.path):
+                        return top
+                except OSError:
+                    pass
+        return None
 
     def walk(self) -> None:
         scope = self._scope()
@@ -485,12 +524,15 @@ class _Run:
                                      f"{_why_unreadable(exc)}") from exc
                 self.result.folders_unreadable += 1
                 self._blocked.add(name)
+                try:
+                    ident = _identity(os.lstat(path))
+                except OSError:
+                    ident = None
+                if ident is not None:
+                    self._blocked_ids.add(ident)
                 continue
             if rel:
-                self.pending_dirs.discard(name)
-                if (not entries and self.knows_dirs and name not in self.dirs
-                        and name not in self.top_names):
-                    self._hold_dir(name)
+                self._met_folder(name, path, empty=not entries)
             subdirs: list[tuple[str, str]] = []
             for entry in entries:
                 spelled = entry.name
@@ -522,23 +564,60 @@ class _Run:
                     self.file(self.prefix + child, entry.path)
             stack.extend(reversed(subdirs))
 
+    def _met_folder(self, name: str, path: str, empty: bool) -> None:
+        """A real folder of the folder, as it is entered. If the archive records it as empty, it is there: that is
+        its outcome, and anything it holds now is reported file by file as only in the folder."""
+        if name in self.pending_dirs:
+            return self._folder_is(name, SAME)
+        if self.pending_dirs:
+            if self._dirs_by_fold is None:
+                self._dirs_by_fold = {}
+                for known in self.dirs:
+                    self._dirs_by_fold.setdefault(known.lower(), []).append(known)
+            for known in self._dirs_by_fold.get(name.lower(), ()):
+                if known in self.pending_dirs and len(known) == len(name) and self._is_same(known, path):
+                    return self._folder_is(known, SAME)          # the same folder, in other capitals
+        if empty and self.knows_dirs and name not in self.dirs and name not in self.top_names:
+            self.emit(CompareEntry(name + "/", EXTRA, is_dir=True))
+
     def file(self, name: str, path: str) -> None:
         self.check()
         meta = self.ledger.get(name)
         if meta is not None and name in self.pending:
             self.pending.discard(name)
-            self.match(name, path, meta)
-        elif len(self._held) < _HELD:
-            self._held[name] = path
-        else:
-            self._overflowed = True
-            self.extra(name, path)
+            return self.match(name, path, meta)
+        if self._by_fold is None:
+            self._by_fold = {}
+            for known in self.ledger:
+                self._by_fold.setdefault(known.lower(), []).append(known)
+        for known in self._by_fold.get(name.lower(), ()):
+            # The first archived spelling still unmet takes the file; a second one has no file left and is missing.
+            if known in self.pending and len(known) == len(name) and self._is_same(known, path):
+                self.pending.discard(known)
+                return self.match(known, path, self.ledger[known], spelled=True)
+        self.extra(name, path)
 
-    def _hold_dir(self, name: str) -> None:
-        if len(self._held_dirs) < _HELD:
-            self._held_dirs.add(name)
-        else:
-            self.emit(CompareEntry(name + "/", EXTRA, is_dir=True))
+    def _is_same(self, known: str, path: str) -> bool:
+        """Is the archived name ``known`` the entry at ``path``, as far as the file system is concerned? Called only
+        for names that differ from the entry's own in capitals alone; this is the other half of the rule. The archived
+        name is looked up as the archive spells it, through real folders only, and has to be that very entry."""
+        parts = _parts(known, self.drop)
+        if parts is None or self._dir_state(parts[:-1])[0] != "ok":
+            return False
+        theirs_path = os.path.join(self.root, *parts)
+        try:
+            theirs, mine = os.lstat(theirs_path), os.lstat(path)
+        except OSError:
+            return False
+        if _is_link(theirs):
+            return False
+        a, b = _identity(theirs), _identity(mine)
+        if a is not None and b is not None:
+            return a == b
+        try:                                             # a file system that numbers nothing: ask for the real names
+            return os.path.realpath(theirs_path) == os.path.realpath(path)
+        except OSError:
+            return False
 
     def extra(self, name: str, path: str) -> None:
         try:
@@ -549,7 +628,7 @@ class _Run:
 
     # -- one file --------------------------------------------------------------------------------------------------
     def match(self, name: str, path: str, meta: dict, spelled: bool = False) -> None:
-        """Compare the file at ``path`` with the archive's record of ``name``."""
+        """Compare the file at ``path`` with the archive's record of ``name``. Exactly one outcome, whatever happens."""
         want = meta["size"]
         self.files_done += 1
         try:
@@ -583,8 +662,9 @@ class _Run:
                 after = os.fstat(fh.fileno())
             moved = (read != before.st_size or after.st_size != before.st_size
                      or after.st_mtime_ns != before.st_mtime_ns)
-            if not moved and how == sharedread.BUSY:
-                # Somebody had it open for writing, so writers could not be denied: one read proves nothing. Read
+            if not moved and how != sharedread.STABLE:
+                # Writers were not denied: somebody already had it open for writing, or this is not Windows. One
+                # read then proves nothing, and neither do the size and the date (a writer can put both back). Read
                 # it again, as the archiver does, and take the two reads' word only when they agree.
                 with open(path, "rb") as again:
                     second, _read = self._digest(again, 0)
@@ -638,54 +718,49 @@ class _Run:
             return ""                                    # too close to call either way
         return NEWER_FOLDER if gap > 0 else NEWER_ARCHIVE
 
-    # -- after the walk: archived names not met letter for letter -------------------------------------------------
-    def _account(self, st: os.stat_result, name: str) -> None:
-        """A link the archive has files behind: it is not something the archive knows nothing about."""
-        ident = _identity(st)
-        for link, link_ident in self._links.items():
-            if link == name or (ident is not None and ident == link_ident):
-                self._accounted.add(link)
+    # -- after the walk: what the archive names and the walk did not meet ------------------------------------------
+    def _link_like(self, st: os.stat_result | None, name: str) -> list[str]:
+        """The links the walk met that are this one: by what the file system calls it, or by name."""
+        ident = _identity(st) if st is not None else None
+        return [link for link, link_ident in self._links.items()
+                if link == name or (ident is not None and ident == link_ident)]
 
-    def _dir_state(self, parts: tuple[str, ...]) -> str:
+    def _dir_state(self, parts: tuple[str, ...]) -> tuple[str, os.stat_result | None, int]:
         """What the folders ``parts`` (under the root, as the archive spells them) are: "ok" when every one is a real
-        folder, else "absent", "link" or "blocked" for the first that is not. Each folder is asked about once."""
+        folder, else "absent", "link" or "blocked" for the first that is not, with that one's ``lstat`` and how many
+        parts down it is. Each folder is asked about once."""
         here = self.root
+        st = None
         for depth in range(1, len(parts) + 1):
             prefix = parts[:depth]
             here = os.path.join(here, parts[depth - 1])
-            state = self._dir_states.get(prefix)
-            if state is None:
+            known = self._dir_states.get(prefix)
+            if known is None:
                 try:
                     st = os.lstat(here)
                 except (FileNotFoundError, NotADirectoryError):
-                    state = "absent"
+                    known = ("absent", None)
                 except OSError:
-                    state = "blocked"
+                    known = ("blocked", None)
                 else:
-                    if _is_link(st):
-                        state = "link"
-                        self._account(st, self.prefix + "/".join(prefix))
-                    else:
-                        state = "ok" if _stat.S_ISDIR(st.st_mode) else "absent"
-                self._dir_states[prefix] = state
+                    known = ("link" if _is_link(st) else "ok" if _stat.S_ISDIR(st.st_mode) else "absent", st)
+                self._dir_states[prefix] = known
+            state, st = known
             if state != "ok":
-                return state
-        return "ok"
+                return state, st, depth
+        return "ok", st, len(parts)
 
-    def _real_name(self, path: str) -> str | None:
-        """The archive name of what is really at ``path``, as the folder itself spells it; None when that cannot be
-        told. Only called for a path with no link in it, so the only thing this changes is the spelling."""
-        try:
-            if self._root_real is None:
-                self._root_real = os.path.realpath(self.root)
-            real = os.path.realpath(path)
-        except OSError:
-            return None
-        head = self._root_real.rstrip("\\/") + os.sep
-        if not real.startswith(head):
-            return None
-        first, sep, rest = real[len(head):].replace(os.sep, "/").partition("/")
-        return self.prefix + self._respelled.get(first, first) + sep + rest
+    def _unwalked(self, parts: tuple[str, ...], name: str) -> bool:
+        """Is one of these folders (all real, by `_dir_state`) one the walk could not open?"""
+        if not (self._blocked or self._blocked_ids):
+            return False
+        if self._behind(name, self._blocked):
+            return True
+        for depth in range(1, len(parts) + 1):
+            st = self._dir_states.get(parts[:depth], ("", None))[1]
+            if st is not None and _identity(st) in self._blocked_ids:
+                return True
+        return False
 
     def _behind(self, name: str, places: set[str]) -> bool:
         """Is ``name`` one of ``places`` or under one of them?"""
@@ -701,66 +776,67 @@ class _Run:
         return False
 
     def _settle(self, name: str, meta: dict) -> None:
-        """An archived name the walk did not meet letter for letter: missing, or in the folder under a spelling the
-        file system calls the same name, or somewhere that was not compared. The file system is asked; nothing is
-        worked out from the letters."""
+        """An archived file the walk did not meet. It is missing, unless it is somewhere that could not be looked at:
+        behind a link, or in a folder that would not open. Always exactly one outcome.
+
+        A file that IS there under another spelling the walk did not accept (an 8.3 alias, say) is missing too: the
+        folder does not hold that name, and the file it does hold has been reported under its own."""
         want = meta["size"]
-        parts = _parts(name, 1 if self.inside else 0)
+        parts = _parts(name, self.drop)
         if parts is None:
             return self._unmet(CompareEntry(name, MISSING, want))
-        state = self._dir_state(parts[:-1])
+        state, st, depth = self._dir_state(parts[:-1])
         if state == "absent":
             return self._unmet(CompareEntry(name, MISSING, want))
         if state == "link":
+            # The archive holds a file behind this link: the link is accounted for, the file is not compared.
+            self._accounted.update(self._link_like(st, self.prefix + "/".join(parts[:depth])))
             return self._unmet(CompareEntry(
                 name, UNREADABLE, want, detail="behind a link to another place, and links are not followed"))
-        if state == "blocked" or self._behind(name, self._blocked):
+        if state == "blocked" or self._unwalked(parts[:-1], name):
             return self._unmet(CompareEntry(name, UNREADABLE, want, detail="its folder could not be opened"))
-        path = os.path.join(self.root, *parts)
         try:
-            st = os.lstat(path)
+            st = os.lstat(os.path.join(self.root, *parts))
         except (FileNotFoundError, NotADirectoryError):
             return self._unmet(CompareEntry(name, MISSING, want))
         except OSError as exc:
             return self._unmet(CompareEntry(name, UNREADABLE, want, detail=_why_unreadable(exc)))
         if _is_link(st):
-            self._account(st, name)
+            self._accounted.update(self._link_like(st, name))
             return self._unmet(CompareEntry(
                 name, UNREADABLE, want, detail="it is a link to another place, and links are not followed"))
-        if not _stat.S_ISREG(st.st_mode):
-            return self._unmet(CompareEntry(name, MISSING, want))
-        real = self._real_name(path)
-        if real is None or self._behind(real, self._blocked):
-            return self._unmet(CompareEntry(
-                name, UNREADABLE, want,
-                detail="its folder could not be opened" if real else "its real name in the folder could not be read"))
-        if real == name:
-            return self.match(name, path, meta)          # it appeared after the folder was walked
-        if real in self.ledger:
-            # The file there is another archived name's file (already compared as that one): `README.TXT` in a
-            # ledger that also holds `Readme.txt`, in a folder that can only hold one of them.
-            return self._unmet(CompareEntry(name, MISSING, want))
-        held = self._held.get(real)
-        if held is not None:
-            try:
-                same_file = os.path.samestat(os.stat(held), os.stat(path))
-            except OSError:
-                same_file = False
-            if not same_file:
-                return self._unmet(CompareEntry(name, UNREADABLE, want,
-                                                detail="it could not be told which file in the folder this is"))
-            del self._held[real]                         # not "only in the folder" after all
-            return self.match(name, held, meta, spelled=True)
-        if self._overflowed:
-            return self.match(name, path, meta, spelled=True)    # already reported as only in the folder; see _HELD
-        # In the folder, but somewhere the walk did not go, so what else is there was not looked at either.
-        return self._unmet(CompareEntry(name, UNREADABLE, want,
-                                        detail="it is in a part of the folder that was not compared"))
+        return self._unmet(CompareEntry(name, MISSING, want))
 
     def _unmet(self, entry: CompareEntry) -> None:
         self.files_done += 1
         self.bytes_done += entry.archive_size or 0
         self.emit(entry)
+
+    def _settle_folder(self, name: str) -> None:
+        """A folder the archive records as empty that the walk did not enter. Always exactly one outcome: silence
+        here once made a folder whose empty `cache` had been swapped for a junction "identical"."""
+        parts = _parts(name, self.drop)
+        if parts is None:
+            return self._folder_is(name, MISSING)
+        state, st, depth = self._dir_state(parts)
+        if state == "absent":
+            return self._folder_is(name, MISSING)
+        if state == "link" and depth == len(parts):
+            # The folder itself is a link now. The archive holds nothing behind it (it was empty), so nothing accounts
+            # for the link: it is a difference, reported once, under the archive's name for it.
+            self._reported.update(self._link_like(st, name))
+            return self._folder_is(name, LINK,
+                                   "a link to another place, where the archive has an empty folder. Links are not "
+                                   "followed, so what it leads to was not compared")
+        if state == "link":
+            # Behind a link. Not looked at; and unless the archive also holds a FILE behind that link, the link is
+            # reported as one the archive has nothing for.
+            return self._folder_is(name, UNREADABLE, "behind a link to another place, and links are not followed")
+        if state == "blocked" or self._unwalked(parts, name):
+            return self._folder_is(name, UNREADABLE, "it is in a folder that could not be opened")
+        # A folder is there that the file system reaches by this name, and the walk did not take it for this one:
+        # an 8.3 alias, or it appeared since. The folder does not hold this name.
+        return self._folder_is(name, MISSING)
 
     def settle(self) -> None:
         if self.pending:
@@ -769,24 +845,25 @@ class _Run:
                     self.check()
                     self._settle(name, meta)
         for name in sorted(self.pending_dirs):
-            parts = _parts(name, 1 if self.inside else 0)
-            state = self._dir_state(parts) if parts else "absent"
-            if state == "absent":
-                self.emit(CompareEntry(name + "/", MISSING, is_dir=True))
-            elif state == "ok":
-                # It is there under another spelling: if the walk found that one empty and new, it is this one.
-                real = self._real_name(os.path.join(self.root, *parts))
-                if real is not None:
-                    self._held_dirs.discard(real)
-        for name in sorted(self._held_dirs):
-            self.emit(CompareEntry(name + "/", EXTRA, is_dir=True))
-        for name, path in self._held.items():
-            self.extra(name, path)
+            self.check()
+            self._settle_folder(name)
         for name in self._links:
-            if name not in self._accounted:
+            if name not in self._accounted and name not in self._reported:
                 self.emit(CompareEntry(
                     name, LINK,
                     detail="a link to another place. Links are not followed, so what it leads to was not compared"))
+
+    def audit(self) -> None:
+        """Before any answer: is every archived file and every archived empty folder in it, once? A branch that said
+        nothing would otherwise read as "nothing differs"."""
+        r = self.result
+        files = r.same + r.changed + r.missing + r.unreadable
+        folders = set(r.folder_outcomes)
+        if files != len(self.ledger) or folders != self.dirs:
+            raise RuntimeError(
+                f"internal error in the comparison: {abs(len(self.ledger) - files):,} archived file(s) and "
+                f"{len(self.dirs ^ folders):,} archived empty folder(s) are not accounted for in the result, so no "
+                f"answer is given. Please report this")
 
     def write_notes(self) -> None:
         r, notes = self.result, self.result.notes
@@ -808,7 +885,7 @@ class _Run:
             notes.append(f"{r.extra_links:,} link{'' if r.extra_links == 1 else 's'} in the folder "
                          f"{'was' if r.extra_links == 1 else 'were'} not compared: {', '.join(names)}"
                          f"{f' and {more:,} more' if more > 0 else ''}. Links are never followed, and the archive "
-                         f"holds nothing for {'this one' if r.extra_links == 1 else 'these'}.")
+                         f"holds no file for {'this one' if r.extra_links == 1 else 'these'}.")
         if r.folders_unreadable:
             notes.append(f"{r.folders_unreadable:,} folder{'' if r.folders_unreadable == 1 else 's'} could not be "
                          f"opened, so what is inside was not compared.")
@@ -833,7 +910,8 @@ def compare_ledger(ledger: dict[str, dict], dirs: Iterable[str], folder: os.Path
     like every other engine job.
 
     Raises ``ValueError`` when ``folder`` is not a folder, the ledger lists no files or ``layout`` cannot apply, and
-    :class:`AmbiguousFolderError` when it cannot tell which folder was archived.
+    :class:`AmbiguousFolderError` when it cannot tell which folder was archived. Raises ``RuntimeError`` rather than
+    answer when its own count of outcomes does not cover everything the archive names.
     """
     t0 = time.monotonic()
     validate_ledger_entries(ledger)
@@ -852,6 +930,7 @@ def compare_ledger(ledger: dict[str, dict], dirs: Iterable[str], folder: os.Path
     run.tick(final=False)
     run.walk()
     run.settle()
+    run.audit()
     run.write_notes()
     run.bytes_done = run.total_bytes
     run.tick(final=True)

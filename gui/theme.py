@@ -158,6 +158,11 @@ QLabel#Hero[tone="ok"],     QLabel#Subtitle[tone="ok"]     { color: $ok; }
 QLabel#Hero[tone="warn"],   QLabel#Subtitle[tone="warn"]   { color: $warn; }
 QLabel#CellSub[tone="warn"] { color: $warn; }
 QLabel#Hero[tone="danger"], QLabel#Subtitle[tone="danger"] { color: $danger; }
+/* A one-sentence result said inside a card (the Restore tab's folder comparison). */
+QLabel#Verdict { font-size: 11pt; font-weight: 600; }
+QLabel#Verdict[tone="ok"]     { color: $ok; }
+QLabel#Verdict[tone="warn"]   { color: $warn; }
+QLabel#Verdict[tone="danger"] { color: $danger; }
 
 /* ---- drop zone ------------------------------------------------------- */
 QFrame#DropZone {

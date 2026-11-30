@@ -190,6 +190,83 @@ class ListingWorker(QRunnable):
             self.signals.ready.emit(listing)
 
 
+class CompareSignals(QObject):
+    """A folder comparison's news. The first value is the run's number: a tab that has moved on to another archive
+    ignores a run it no longer cares about."""
+
+    progress = Signal(int, int, int, float)     # run, files checked, files in the archive, percent
+    done = Signal(int, object)                  # run, FolderComparison
+    #: ``kind`` is "password" (the archive needs one), "ambiguous" (it cannot tell which folder was archived; the
+    #: last value is then the archived folder's name) or "error".
+    failed = Signal(int, str, str, str)         # run, kind, message, archived folder's name
+    cancelled = Signal(int)
+
+
+class CompareWorker(QRunnable):
+    """Compare a folder with an archive off the GUI thread (`engine.compare_folder`).
+
+    Not a queue job: it reads a folder and writes nothing, so it has no output to wait its turn for, and a person
+    asking "is this folder still the same?" should not sit behind a two-hour compression. It reports to the Restore
+    tab itself, like a listing. ``cancel()`` may be called from any thread.
+    """
+
+    def __init__(self, run_id: int, archive: Path, folder: Path, password: str | None,
+                 temp_dir: Path, signals: CompareSignals, layout: str = "auto",
+                 max_listed: int = 500) -> None:
+        super().__init__()
+        self.run_id = run_id
+        self.archive, self.folder = archive, folder
+        self.password = password
+        self.temp_dir = temp_dir
+        self.signals = signals
+        self.layout = layout
+        self.max_listed = max_listed
+        self._cancel = threading.Event()
+
+    def cancel(self) -> None:
+        self._cancel.set()
+
+    def _say(self, signal, *args) -> None:
+        try:
+            signal.emit(self.run_id, *args)
+        except RuntimeError:                    # the tab is gone (the window closed): nobody is listening
+            pass
+
+    def run(self) -> None:  # pragma: no cover - exercised via the GUI tests
+        from excmp import engine
+        from excmp.compare import AmbiguousFolderError
+
+        def on_progress(done: int, total: int, done_bytes: int, total_bytes: int) -> None:
+            if total_bytes:
+                pct = 100.0 * done_bytes / total_bytes
+            else:
+                pct = 100.0 * done / total if total else 0.0
+            self._say(self.signals.progress, done, total, min(100.0, pct))
+
+        try:
+            ctx = StageContext(temp_dir=self.temp_dir, cancel=self._cancel)
+            result = engine.compare_folder(self.archive, self.folder, ctx, self.password,
+                                           layout=self.layout, on_progress=on_progress,
+                                           max_listed=self.max_listed)
+        except engine.EncryptedArchiveError as exc:
+            self._say(self.signals.failed, "password", str(exc), "")
+        except AmbiguousFolderError as exc:
+            self._say(self.signals.failed, "ambiguous", str(exc), exc.top)
+        except Exception as exc:                            # noqa: BLE001
+            if self._cancel.is_set():
+                self._say(self.signals.cancelled)
+            else:
+                first = next((ln.strip() for ln in str(exc).splitlines() if ln.strip()), type(exc).__name__)
+                self._say(self.signals.failed, "error", first, "")
+        else:
+            if self._cancel.is_set():                       # it finished as it was being stopped: stopped wins
+                self._say(self.signals.cancelled)
+            else:
+                self._say(self.signals.done, result)
+        finally:
+            self.password = None
+
+
 def _time_split(summary: AnalysisSummary | None) -> tuple[float | None, float | None]:
     """(compress, verify) expected seconds for a job's bar, if it has an analysis.
 

@@ -28,9 +28,11 @@ it.
   link are "not compared". Two names are one only when they differ in capital letters alone AND Windows says they are the same
   file: so a name that only looks the same (`K`, the Kelvin sign, and `k`) is not matched, an 8.3 alias (`LONGFI~1.TXT`) is not
   the long name, and two archived names that differ only by capitals are not both matched by one file. Names are paired as each
-  folder is read, with nothing held back, so a renamed folder of any size compares the same. A hostile name in an archive is
-  never looked up. Empty folders count, and one that has been swapped for a link is a difference. Every archived file and empty
-  folder ends with exactly one outcome, and that is counted and checked before any answer is given. Paths longer than 260
+  folder is read, with nothing held back, so a renamed folder of any size compares the same. A name in an archive that
+  a restore would refuse (`..`, a drive letter, a trailing dot, a device name) is never looked up and never counts as the same:
+  it is "not compared". Empty folders count, and one that has been swapped for a link is a difference. Every archived file and
+  empty folder ends with exactly one outcome, checked by name before any answer is given, and "identical" is only ever said
+  when the count of matching files equals the count of archived files. Paths longer than 260
   characters work. Somebody else's archive has no ledger and is refused in plain words. Two independent reviews found five ways
   to get a false "identical" (an added link, a sampled folder guess, a file rewritten mid-read, over-eager folding of capitals,
   an empty folder swapped for a junction); each has a test that failed first.

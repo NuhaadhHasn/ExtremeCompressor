@@ -268,3 +268,30 @@ def test_json_output_keeps_exact_names_on_any_console(tmp_path):
     target, proc = _hash_piped(tmp_path, "cp1252", "--json")
     assert proc.returncode == 0, proc.stderr
     assert json.loads(proc.stdout.decode("cp1252"))[0]["path"] == str(target)
+
+
+def test_one_commands_relaxed_console_does_not_leak_into_the_next(tmp_path, monkeypatch):
+    """Two commands in one process (a script importing `excmp.cli`). The first may escape names it cannot print;
+    that setting was left on the stream, so a `hash` after it printed an escaped name with exit 0."""
+    import io
+
+    plain = tmp_path / "plain.txt"
+    plain.write_text("text " * 50, encoding="utf-8")
+    target = tmp_path / "\u212a elvin.txt"
+    try:
+        target.write_text("kelvin", encoding="utf-8")
+    except OSError:
+        pytest.skip("this file system cannot hold that name")
+    raw = io.BytesIO()
+    console = io.TextIOWrapper(raw, encoding="cp1252", errors="strict")
+    monkeypatch.setattr(sys, "stdout", console)
+
+    assert cli.main(["analyze", str(plain), "--json"]) == 0
+    assert console.errors == "strict", "the first command left its escaping switched on"
+    assert cli.main(["hash", str(target)]) == 1
+    console.flush()
+    assert b"u212a" not in raw.getvalue()
+
+    assert cli.main(["analyze", str(target)]) == 0           # a human-readable listing still escapes, while it runs
+    console.flush()
+    assert b"u212a" in raw.getvalue() and console.errors == "strict"

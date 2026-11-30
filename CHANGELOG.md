@@ -14,6 +14,21 @@ it.
 
 ## [Unreleased]
 
+### Added
+
+- **The installer can be built from the repository on a clean GitHub runner** (`.github/workflows/build-installer.yml`, run by hand or
+  on a version tag): the exact tool versions the releases were built with (`packaging/build-constraints.txt`), the pinned tools staged,
+  PyInstaller and Inno Setup, then the packaging smoke test (a real install, the frozen programs, Insane with only the bundled tools,
+  an uninstall that must leave nothing), and the installer's SHA-256 as the workflow's artifact. Anyone can now see how an installer
+  was made, and a public code-signing service requires exactly this. It does not publish a release.
+
+### Fixed
+
+- **The programs had no version information at all.** `ExtremeCompressor.exe`, `excmp.exe` and the installer showed an empty
+  product name, company, description and version in Properties and Task Manager, which antivirus heuristics read as a mild red flag
+  and which a code-signing service rejects. They now say ExtremeCompressor, the release version, the publisher and the licence,
+  generated from `excmp.__version__` at build time (`packaging/exe_version_info.py`); the smoke test reads them back from the built files.
+
 ## [0.1.3] - 2026-11-30
 
 ### Added

@@ -1349,6 +1349,16 @@ class MainWindow(QMainWindow):
             from excmp.engine import selection_cost
             cost = selection_cost(archive, names)
             solid, replay = cost.solid, cost.bytes_to_replay
+        elif listing is None:
+            # Nobody opened "What's inside" (a restore started from a comparison's result): the price is read from the
+            # archive itself, so a solid archive still says what reaching these files costs before it charges it.
+            from excmp.engine import is_excmp, selection_cost
+            try:
+                if is_excmp(archive):
+                    cost = selection_cost(archive, names)
+                    solid, replay = cost.solid, cost.bytes_to_replay
+            except Exception:                                     # noqa: BLE001 (a failed quote must not block a restore)
+                solid = False
         if solid:
             note = (self.tr(
                 "%(n)d file(s) selected, but this archive is solid: reaching "

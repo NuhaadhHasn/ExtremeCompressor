@@ -507,6 +507,16 @@ Things it tells you instead of guessing:
 - **Which folder?** If the folder you chose and a folder of the same name inside it both hold files from the
   archive, the app asks which one was archived, with two buttons.
 
+**Restore just the differences.** When some files are missing from the folder or differ from the archive, a button under
+the list says **Restore the N files that are missing or changed…**. It takes the archive's own copy of exactly those
+files and restores them, each one checked against its saved fingerprint, into the folder named under **Restore to**.
+It never overwrites the folder you compared: if **Restore to** is that folder, a folder inside it, or a folder that
+holds it, the app asks you to choose a different one, because restoring there would put the archive's copy over a file
+you changed. Files that are only in the folder are not part of it (the archive has nothing for them), and neither are
+links or files that could not be compared. A solid archive says first what reaching the files costs, as **Restore
+selected** does, and asks you to confirm. If there are more differences than the program keeps, no button is shown, so
+it can never restore only some of them under that name.
+
 The list shows the first 500 differences and says how many more there are. The command line lists them all, see
 [`excmp compare`](#compare-is-a-folder-still-what-the-archive-holds). A password-protected archive asks for its
 password first. An archive in several parts, or with a password, is first joined or unlocked in the temp folder, which

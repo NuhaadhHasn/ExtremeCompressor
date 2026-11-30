@@ -233,6 +233,7 @@ class ExtractTab(QWidget):
         self._compare_for: Path | None = None       # the archive the panel is about
         self._compare_folder: Path | None = None
         self._compare_wanted: tuple[Path, str] | None = None    # asked for while the password was missing
+        self._compare_restore_names: list[str] = []             # the missing or changed files of the answer on screen
 
         # The card scrolls inside the tab, as the Compress page does. Measured with both lists open ("What's inside"
         # and a comparison's differences): the card needs 668 px of window, and without this the window could not be
@@ -722,8 +723,18 @@ class ExtractTab(QWidget):
         self.compare_more.setTextFormat(Qt.TextFormat.PlainText)
         box.addWidget(self.compare_more)
 
+        # The next step, once there are differences: the archive's own copy of every file that is missing from the folder
+        # or differs from it, restored (checked, like any restore) into the folder named under "Restore to". Never over the
+        # compared folder itself: see `_restore_differences_clicked`.
+        self.compare_restore_button = QPushButton("", panel)
+        self.compare_restore_button.clicked.connect(self._restore_differences_clicked)
+        restore_row = QHBoxLayout()
+        restore_row.addWidget(self.compare_restore_button)
+        restore_row.addStretch(1)
+        box.addLayout(restore_row)
+
         for part in (self.compare_progress, self.compare_this_button, self.compare_inner_button,
-                     self.compare_list, self.compare_more):
+                     self.compare_list, self.compare_more, self.compare_restore_button):
             part.setVisible(False)
         panel.setVisible(False)
         return panel
@@ -818,6 +829,7 @@ class ExtractTab(QWidget):
         self._compare_run += 1                               # late news from the old run is not wanted
         self._compare_for = None
         self._compare_wanted = None
+        self._compare_restore_names = []
         self.compare_list.clear()
         self.compare_panel.setVisible(False)
         self._refresh_compare_button()
@@ -836,8 +848,9 @@ class ExtractTab(QWidget):
         if announce:
             _announce(self.compare_headline)
         for part in (self.compare_progress, self.compare_this_button, self.compare_inner_button,
-                     self.compare_list, self.compare_more):
+                     self.compare_list, self.compare_more, self.compare_restore_button):
             part.setVisible(False)
+        self._compare_restore_names = []
         self.compare_list.clear()
         self.compare_panel.setVisible(True)
 
@@ -925,6 +938,61 @@ class ExtractTab(QWidget):
                 "…and %s more that are not listed here. The command line lists them all: "
                 "excmp compare ARCHIVE FOLDER --limit 0") % f"{more:,}")
             self.compare_more.setVisible(True)
+        self._offer_to_restore_the_differences(result, cmp)
+
+    def _offer_to_restore_the_differences(self, result, cmp) -> None:
+        """Show "Restore the N files that are missing or changed…" when there are some, and remember which they are.
+
+        Only what was compared and found missing from the folder or different from it, and only files (an empty folder has
+        nothing to restore by itself). Files that are only in the folder have nothing in the archive; a link or a file that
+        could not be read was never compared. When the engine could not keep every difference, no button is offered: it
+        would restore only some of them and say it restored "the differences".
+        """
+        names = sorted(e.name for e in result.entries
+                       if e.status in (cmp.CHANGED, cmp.MISSING) and not e.is_dir)
+        if result.not_listed or not names:
+            self._compare_restore_names = []
+            self.compare_restore_button.setVisible(False)
+            return
+        self._compare_restore_names = names
+        n = len(names)
+        text = (self.tr("Restore the file that is missing or changed…") if n == 1
+                else self.tr("Restore the %s files that are missing or changed…") % f"{n:,}")
+        tip = self.tr(
+            "Restores the archive’s own copy of each of these files into the folder named under “Restore to”, "
+            "each one checked against its saved fingerprint. The folder you compared is not touched: choose a different "
+            "folder, because restoring into it would put the archive’s copy over a file you changed.")
+        self.compare_restore_button.setText(text)
+        self.compare_restore_button.setToolTip(tip)
+        self.compare_restore_button.setAccessibleDescription(tip)
+        self.compare_restore_button.setVisible(True)
+
+    def _destination_overlaps_the_compared_folder(self, dest: Path) -> bool:
+        """True when restoring into ``dest`` could put an archive copy over a file of the compared folder: ``dest`` is that
+        folder, lies inside it, or holds it (the archive's own top folder name would land on it)."""
+        folder = self._compare_folder
+        if folder is None or not str(dest):
+            return False
+        try:
+            a, b = os.path.normcase(os.path.realpath(dest)), os.path.normcase(os.path.realpath(folder))
+        except OSError:
+            return True                                    # cannot tell: do not risk it
+        sep = os.sep
+        return a == b or a.startswith(b + sep) or b.startswith(a + sep)
+
+    def _restore_differences_clicked(self) -> None:
+        archive = self._compare_for or Path(self.archive_edit.text().strip('" '))
+        names = list(self._compare_restore_names)
+        if not names:
+            return
+        dest = Path(self.dest_edit.text().strip('" '))
+        if self._destination_overlaps_the_compared_folder(dest):
+            self.compare_more.setText(self.tr(
+                "Choose a different folder under “Restore to”. Restoring into the folder you compared (or one that "
+                "holds it or lies inside it) could put the archive’s copy over a file you changed."))
+            self.compare_more.setVisible(True)
+            return
+        self.extractSelectedRequested.emit(archive, names)
 
     def _add_compare_row(self, entry, cmp) -> None:
         dash = "—"

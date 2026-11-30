@@ -14,6 +14,20 @@ it.
 
 ## [Unreleased]
 
+### Added
+
+- **Restore just the differences.** After comparing a folder with an archive, a button under the list says "Restore the N files that
+  are missing or changed…": the archive's own copy of exactly those files, each checked against its saved fingerprint, into the folder
+  under "Restore to". It refuses a destination that is the compared folder, inside it, or holding it, because that could put the
+  archive's copy over a file you changed; files only in the folder, links and files that could not be compared are never part of it;
+  and with more differences than the program keeps it offers nothing rather than a partial restore.
+
+### Fixed
+
+- **A restore started from a comparison did not say what a solid archive would cost.** The warning ("reaching them replays N of
+  compressed data") used the list under "What's inside", so when that had never been opened the whole archive was replayed behind a
+  progress bar without a word. The cost is now read from the archive itself when there is no list.
+
 ## [0.1.4] - 2026-11-30
 
 ### Added

@@ -323,10 +323,12 @@ _PROBE_DECIDES = _OGG_AUDIO | {".mp3", ".mp4", ".mov", ".mkv", ".webm", ".m4a"}
 #: 39x), .pptx 1.3x byte-weighted but 6-8x for every small deck (a few big decks hold media that does not expand). Small files
 #: expand more than their type's average: a real Extreme job on a slice of the smallest ones needed 610 MB of temp, 11.7x, where
 #: these figures (and the earlier generic 5x, 346 MB booked) come in below it. The inflation only feeds the preflight's low-space
-#: WARNING (`peak`); the refusal uses `floor`, which has no inflation term. `.xlsx` was not in that corpus and stays at the default
-#: until it is measured.
+#: WARNING (`peak`); the refusal uses `floor`, which has no inflation term.
+#: 2026-11-30: `.xlsx`, measured the same way on the ten Excel-made spreadsheet files in the Office install (Microsoft's own .xltx
+#: templates and EXCEL12.XLSX, 322 KB in all, a THIN sample): 8.18x byte-weighted (median 4.3x, per file 2.6x to 16.5x), so 9. The
+#: macro and template variants (.xlsm, .xltx) share the format and the figure.
 _INFLATION_PNG = 50
-_INFLATION_BY_EXT = {".epub": 20, ".odt": 12, ".ods": 12, ".odp": 12, ".docx": 20, ".pdf": 7, ".pptx": 8}
+_INFLATION_BY_EXT = {".epub": 20, ".odt": 12, ".ods": 12, ".odp": 12, ".docx": 20, ".pdf": 7, ".pptx": 8, ".xlsx": 9, ".xlsm": 9, ".xltx": 9}
 _INFLATION_DEFAULT = 5
 
 

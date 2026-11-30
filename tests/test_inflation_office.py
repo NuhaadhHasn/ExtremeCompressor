@@ -63,3 +63,9 @@ def test_the_temp_the_preflight_books_grows_for_word_files(tmp_path):
         the_plan = plan(infos, Profile.EXTREME, TOOLS)
         return sum(p for _probe, _floor, p in engine.compress_space_needs(tmp_path / "o.excmp", tmp_path / "t", infos, the_plan))
     assert peak("report.docx") > peak("notes.bin") * 2           # 20x against 5x of the piped bytes
+
+
+def test_a_spreadsheet_reserves_what_the_excel_files_were_measured_to_need():
+    """2026-11-30: ten Excel-made files (the Office install's own templates, a thin sample) came to 8.18x byte-weighted, up to 16.5x."""
+    for name in ("book.xlsx", "macros.xlsm", "template.xltx"):
+        assert precomp_inflation([_file(name)]) >= 9

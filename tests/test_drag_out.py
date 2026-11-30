@@ -519,3 +519,8 @@ def test_the_scratch_folder_is_removed_when_the_unpack_ends(window, qtbot, ours)
     tab.stage_for_drag([_name(tab, "readme.txt")])                      # a solid pick: it replays the chain in scratch
     left = [p.name for p in et._DRAG_TEMP_ROOT.iterdir() if p.name.startswith("excmp-drag-work-")]
     assert left == []
+
+
+def test_the_guard_measures_often_enough_to_stop_a_fast_writer_early():
+    """At SSD speed (about 200 MB/s) a 0.05 s poll bounds the overshoot to about 10 MB; the earlier 0.2 s allowed about 40 MB."""
+    assert et._DragGuard.POLL_S <= 0.05

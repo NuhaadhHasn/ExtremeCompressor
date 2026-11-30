@@ -517,6 +517,8 @@ links or files that could not be compared. A solid archive says first what reach
 selected** does, and asks you to confirm. If there are more differences than the program keeps, no button is shown, so
 it can never restore only some of them under that name.
 
+![Comparing a folder with an archive: the differences, and the button that restores them](images/guide/16-compare-differences.png)
+
 The list shows the first 500 differences and says how many more there are. The command line lists them all, see
 [`excmp compare`](#compare-is-a-folder-still-what-the-archive-holds). A password-protected archive asks for its
 password first. An archive in several parts, or with a password, is first joined or unlocked in the temp folder, which

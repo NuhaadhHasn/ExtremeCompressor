@@ -43,7 +43,17 @@
 > returned the wrong file** (7-Zip matches members case-insensitively); the engine now refuses an ambiguous pick. The shared
 > `rmtree_force` no longer walks through a junction. The Restore list's tick boxes are styled for the dark theme.
 >
-> **Also merged after 0.1.2 (2026-11-27, unreleased): temp space.** Measured with a sampler on the temp folder (`C:\excmp-bench\b29\peak_temp.py`,
+> **2026-11-30: v0.1.3 is PUBLISHED** (https://github.com/NuhaadhHasn/ExtremeCompressor/releases/tag/v0.1.3; signed, signature verified
+> against the built-in key) **and installed on the owner's PC.** It carries everything below that says "unreleased" (Settings search,
+> drag-out, the wrong-file fix, the temp-space fixes, dark-theme tick boxes). Release checks, all passed on the final build: CI green,
+> the real in-app update 0.1.2 -> 0.1.3 with the old window open (exit 0, menu and association kept), the packaging smoke test (incl. the
+> real uninstall), and `clean-machine.yml` on the released file (19 runtime DLLs removed, bare Precomp fails with 0xC0000135, Insane
+> byte-identical). **winget for 0.1.3 is NOT submitted yet:** the 0.1.2 pull request (microsoft/winget-pkgs#491011, CLA signed, checks
+> passed) is still waiting for a moderator; submit the 0.1.3 update PR (`tools/make_winget_manifest.py --version 0.1.3 --sums
+> dist/SHA256SUMS`, fork `NuhaadhHasn/winget-pkgs`, files through the API, no clone) once that one merges, or replace its files with 0.1.3
+> if it is still open and the owner agrees.
+>
+> **Also merged after 0.1.2 (2026-11-27, released in 0.1.3): temp space.** Measured with a sampler on the temp folder (`C:\excmp-bench\b29\peak_temp.py`,
 > 39 MB of Office/PDF at Extreme): the chain's tar and Precomp's expanded output stayed on disk until the job ended and the D9 self-test
 > then made its own expanded copy beside them, a peak of **1,143 MB**, against the 346 MB the preflight booked. Each stage's input is now
 > freed as soon as the next stage has produced its output (`excmp/engine.py`, the chain loop; a stage that steps aside leaves its input for
@@ -60,9 +70,9 @@
 > and 1-2% for Insane (zpaqfranz dominates), plus ~0.5x pcf of extra temp. Reopen only after a quiet two-corpus measurement through
 > `engine.compress` phase events that includes `precomp -r`, and only if the end-to-end gain is at least ~10%.
 >
-> **Still to do:** a 0.1.3 release when enough has built up (search, drag-out, the temp-space fixes and the fixes above are unreleased; `packaging/RELEASING.md`,
+> **Still to do:** the 0.1.3 winget update (above); the next release (recipe: `packaging/RELEASING.md`, `packaging/RELEASING.md`,
 > then `clean-machine.yml`, then a winget update PR); the audit's layout items (a visible reason for the suggestion, a quieter
-> "what runs" column, grouping Advanced); two Precomp processes at once (+1.3-1.6x on Office/PDF jobs); compare a folder with an archive;
+> "what runs" column, grouping Advanced); (two Precomp processes at once is shelved, see above); compare a folder with an archive;
 > same-handle read-back in the restore gate; code signing (SignPath: apply, the repo is public). The owner wants the application to be
 > **fast, accurate and the best**: measure on real data on the i5-7200U, never at the cost of the lossless guarantee. Housekeeping not
 > yet done: regenerable `dist\` and `build\` (inventory first), the old flat `tools/bin/zpaqfranz.exe` (the pinned copy is

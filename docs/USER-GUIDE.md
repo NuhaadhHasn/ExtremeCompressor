@@ -495,11 +495,14 @@ Things it tells you instead of guessing:
   other items in it are not compared and not called new. The line under the result says how many were left out.
 - **Links.** A link to another place (a junction or symbolic link) inside the folder is never followed. If the
   archive holds nothing for it (it was added later), the folder is **not identical**: the link is listed as
-  "A link, not followed", because archiving the folder again would take in whatever it leads to. If the folder was
-  archived with the link in it, the archived files behind it are listed as "Not compared".
+  "A link, not followed", because archiving the folder again would take in whatever it leads to. The same goes for
+  a folder the archive holds as empty that is a link now. If the folder was archived with the link in it, the
+  archived files behind it are listed as "Not compared".
 - **Capital letters.** A file or folder renamed only by capitals (`Photo.JPG` to `photo.jpg`) still matches, and the
-  result says so. Windows itself is asked whether two names are the same file, so names that only look alike are not
-  mixed up.
+  result says so. Two names count as one only when they differ in capital letters alone and Windows says they are
+  the same file. Names that only look alike are not mixed up, and neither is a short alias: `LONGFI~1.TXT` opens
+  `LongFileNameHere.txt`, but it is another name, so the first is listed as missing and the second as only in the
+  folder.
 - **Empty folders** count: one that is missing, or one that is new, is listed.
 - **Which folder?** If the folder you chose and a folder of the same name inside it both hold files from the
   archive, the app asks which one was archived, with two buttons.
@@ -1046,7 +1049,8 @@ excmp compare MyGame.excmp MyGame
   all. The totals are always exact.
 - `--json` prints the totals and every differing file, for a script. `totals` holds every number the sentence can
   mention: `same`, `changed`, `missing`, `only_in_folder`, `could_not_be_compared`, `empty_folders_missing`,
-  `empty_folders_only_in_folder`, `links_not_compared`, `folders_not_opened` and `spelled_differently`.
+  `empty_folders_only_in_folder`, `empty_folders_not_compared`, `links_not_compared`, `folders_not_opened` and
+  `spelled_differently`.
 - `--layout inside` says `FOLDER` is the folder that was archived; `--layout parent` says it holds what was
   archived. You only need it when the command stops and asks, which happens when both readings find files.
 - Links (junctions, symbolic links) inside the folder are never followed. A link the archive holds nothing for is

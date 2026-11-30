@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+from contextlib import contextmanager
 from pathlib import Path
 
 from . import __version__
@@ -736,6 +737,8 @@ def cmd_compare(args: argparse.Namespace) -> int:
                 "could_not_be_compared": result.unreadable,
                 "empty_folders_missing": result.missing_dirs,
                 "empty_folders_only_in_folder": result.extra_dirs,
+                # archived empty folders behind a link or in a folder that would not open
+                "empty_folders_not_compared": result.unreadable_dirs,
                 # links in the folder that the archive holds nothing for: each is a difference
                 "links_not_compared": result.extra_links,
                 "folders_not_opened": result.folders_unreadable,
@@ -1035,18 +1038,43 @@ def build_parser() -> argparse.ArgumentParser:
     return p
 
 
+@contextmanager
+def _names_shown_escaped(args: argparse.Namespace):
+    """For the length of one command, let the console show a file name it has no character for as an escape.
+
+    A name the console's code page cannot show (found with a Kelvin sign on cp1252, in `compare`) must not raise out
+    of `print`: the catch-all in `main` would call a finished job "error:" and return 1. Such a character is shown
+    escaped (\u212a) instead. Every command prints file names, so this covers all of them - except where stdout is
+    a layout another program reads back: `hash` prints sha256sum lines, and an escaped name is not the file's name
+    (`sha256sum -c` would not find it). There the old error stands, and nothing wrong is printed. (`--json` needs
+    neither: it is written in ASCII, with such characters as JSON escapes, which parse back exactly.)
+
+    The setting is put back when the command ends. It belongs to the stream, and a second `main()` in the same
+    process (a script importing this module) once inherited it: a `hash` after a `list` printed an escaped name.
+    """
+    exact_names = args.func is cmd_hash
+    changed = []
+    for stream in ((sys.stderr,) if exact_names else (sys.stdout, sys.stderr)):
+        try:
+            before = stream.errors
+            stream.reconfigure(errors="backslashreplace")
+            changed.append((stream, before))
+        except (AttributeError, ValueError, OSError):
+            pass                                # not a real text stream: nothing to set
+    try:
+        yield
+    finally:
+        for stream, before in changed:
+            try:
+                stream.reconfigure(errors=before)
+            except (AttributeError, ValueError, OSError):
+                pass
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
     _frame.pending = False
-    # A file name the console's code page cannot show (found with a Kelvin sign on cp1252, in `compare`) must not
-    # raise out of `print`: the catch-all below would call a finished job "error:" and return 1. Such a character is
-    # shown escaped (K) instead. Every command prints file names, so this is set for all of them.
-    for stream in (sys.stdout, sys.stderr):
-        try:
-            stream.reconfigure(errors="backslashreplace")
-        except (AttributeError, ValueError, OSError):
-            pass                                # not a real text stream: nothing to set
     if (getattr(args, "keyfile", None) and args.func is cmd_compress
             and not getattr(args, "password", False)):
         # A keyfile alone is a legitimate single factor as far as `crypto` is
@@ -1066,14 +1094,15 @@ def main(argv: list[str] | None = None) -> int:
         parser.error("--source needs --deep: re-reading the originals is a "
                      "comparison against the ledger, which a shallow verify "
                      "does not read")
-    try:
-        return args.func(args)
-    except Exception as exc:  # surface a clean one-liner, not a traceback
-        if _frame.pending:
-            print(file=sys.stderr)
-            _frame.pending = False
-        print(f"error: {exc}", file=sys.stderr)
-        return 1
+    with _names_shown_escaped(args):
+        try:
+            return args.func(args)
+        except Exception as exc:  # surface a clean one-liner, not a traceback
+            if _frame.pending:
+                print(file=sys.stderr)
+                _frame.pending = False
+            print(f"error: {exc}", file=sys.stderr)
+            return 1
 
 
 if __name__ == "__main__":

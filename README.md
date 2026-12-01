@@ -357,6 +357,8 @@ See [`docs/ROADMAP.md`](docs/ROADMAP.md) for the detailed step-by-step plan.
 
 Issues and PRs welcome. Run the tests, keep the "inputs are never modified"
 and "verify before success" guarantees intact.
+Found a bug? Run `excmp doctor` (or Settings > Copy diagnostics) and paste the result into the report: it has no file names and nothing
+personal.
 
 ## 📄 License
 

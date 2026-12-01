@@ -264,6 +264,22 @@ class SettingsTab(QScrollArea):
             update_control, page, status=self.update_state))
         self.updates.stateChanged.connect(self._refresh_updates)
 
+        # Diagnostics: the facts a bug report needs, on the clipboard in one click (the same text as `excmp doctor`: no file
+        # names, nothing personal). Said inline, never in a dialog.
+        self.diagnostics_button = QPushButton(self.tr("Copy diagnostics"), page)
+        self.diagnostics_button.setAccessibleDescription(self.tr(
+            "Copies the version, Windows build, machine and the helper programs found to the clipboard, for a bug report. "
+            "It contains no file names and nothing personal."))
+        self.diagnostics_button.clicked.connect(self._copy_diagnostics)
+        self.diagnostics_state = QLabel("", page)
+        self.diagnostics_state.setWordWrap(True)
+        self.diagnostics_state.setStyleSheet("font-weight: 600;")
+        column.addWidget(SettingsRow(
+            self.tr("Diagnostics"),
+            self.tr("The version, Windows build, machine and helper programs found, as plain text for a bug report. No file "
+                    "names and nothing personal."),
+            self.diagnostics_button, page, status=self.diagnostics_state))
+
         # The inventory the status strip elides at narrow widths.
         self._tools_label = QLabel("", page)
         self._tools_label.setObjectName("Subtitle")
@@ -284,6 +300,13 @@ class SettingsTab(QScrollArea):
 
         column.addStretch(1)
         self.setWidget(page)
+
+    def _copy_diagnostics(self) -> None:
+        from PySide6.QtGui import QGuiApplication
+        from excmp import doctor
+        text = doctor.report(Path(self.temp_dir.text().strip('" ')) if self.temp_dir.text().strip() else None)
+        QGuiApplication.clipboard().setText(text)
+        self.diagnostics_state.setText(self.tr("Copied. Paste it into your bug report."))
 
     # -- the Explorer menu (I5) -----------------------------------------------
     def _set_explorer_button(self, text: str) -> None:

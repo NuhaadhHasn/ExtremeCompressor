@@ -16,6 +16,10 @@ it.
 
 ### Added
 
+- **`excmp doctor` and Settings > Copy diagnostics.** One paste answers what a bug report always has to ask: the version, the Windows
+  build, cores and RAM, the free space where work files go, and which helper programs were found and whether they came with the app.
+  No file names and nothing personal (the home folder shows as `~`, no user name is printed). The bug report form asks for it instead
+  of a Python one-liner "to run in the repo", which an installed app's user does not have.
 - **Restore just the differences.** After comparing a folder with an archive, a button under the list says "Restore the N files that
   are missing or changed…": the archive's own copy of exactly those files, each checked against its saved fingerprint, into the folder
   under "Restore to". It refuses a destination that is the compared folder, inside it, or holding it, because that could put the

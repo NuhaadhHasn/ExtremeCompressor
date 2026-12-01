@@ -687,6 +687,7 @@ capitals do not matter). Clear the box, or press its ✕, to see them all again.
 | **Appearance** > **Switch theme** | Dark or light. | dark |
 | **Explorer right-click menu** > **Add / Remove / Repair** | See [9](#9-the-explorer-right-click-menu). | not added |
 | **Updates** > **Check for updates** and **Look once a day** | See [10.9](#109-update-the-app). | on |
+| **Diagnostics** > **Copy diagnostics** | Puts the facts a bug report needs on the clipboard as plain text: the version, the Windows build, cores and RAM, the free space where work files go, and which helper programs were found. It holds no file names and nothing personal (your home folder shows as `~`, no user name is printed). The same text as `excmp doctor`. | - |
 | **Tools on this machine** | The full list of tools found, with versions and paths. Notes: "legacy" (never used to make archives) and "update it" (an old version with a known problem). A tool that is built in says so, and one that came with the installer says "included with the app". | - |
 
 ---
@@ -1118,6 +1119,14 @@ excmp hash "D:\Photos\a.jpg"
 ```
 260a73d4...1e037b11  D:\Photos\a.jpg
 ```
+
+### doctor: what to paste into a bug report
+
+```
+excmp doctor
+```
+
+Prints the version, the Windows build, the cores and RAM, the free space where work files go, and the helper programs found (marking those that came with the app). No file names and nothing personal: the home folder is shown as `~`. In the window, **Settings > Diagnostics > Copy diagnostics** puts the same text on the clipboard. The bug report form asks for it.
 
 ### shell: the Explorer menu
 

@@ -206,19 +206,6 @@ def test_a_file_that_is_not_an_archive_leaves_no_folder_behind(tmp_path):
         assert [p.name for p in junk.parent.iterdir()] == ["junk.excmp"]
 
 
-def test_a_folder_that_cannot_be_made_is_said_plainly(tmp_path, monkeypatch):
-    archive = tmp_path / "dl" / "a.zip"
-    archive.parent.mkdir()
-    archive.write_bytes(b"x")
-
-    def refuse(self, *a, **k):
-        raise PermissionError(13, "Access is denied")
-    monkeypatch.setattr(Path, "mkdir", refuse)
-    with pytest.raises(ContainerError) as err:
-        engine._claim_new_folder(archive)
-    assert "Access is denied" in str(err.value) and "Extract…" in str(err.value)
-
-
 def test_an_unknown_mode_is_refused(tmp_path):
     with pytest.raises(ValueError):
         engine.extract_beside(tmp_path / "a.zip", "overwrite", _ctx(tmp_path))

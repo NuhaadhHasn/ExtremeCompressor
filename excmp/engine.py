@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import errno
 import hashlib
+import json
 import os
 import shutil
 import stat as _stat
@@ -1629,18 +1630,51 @@ def opened_for_reading(archive: Path, ctx: StageContext,
             rmtree_force(scratch)
 
 
+#: The keys every manifest of ours has carried since the first version. A browser extension, a web
+#: app and a game mod are also zips with a ``manifest.json``; none of them has these.
+_OUR_MANIFEST_KEYS = frozenset({"schema", "stages", "inputs", "payload_name"})
+
+
+def _manifest_looks_ours(zf: zipfile.ZipFile) -> bool:
+    """Is the zip's ``manifest.json`` a manifest of OURS, readable by this build or not?
+
+    Deliberately looser than :func:`_read_manifest`: an archive written by a newer version, or one
+    whose ledger is damaged, is still ours, and must be refused in our words. Handing it to 7-Zip
+    instead would unpack the container's insides into somebody's folder and call that a restore.
+    """
+    try:
+        info = zf.getinfo(MANIFEST_NAME)
+        if info.file_size > _manifest.MAX_MANIFEST_BYTES:
+            return False
+        with zf.open(info) as fh:
+            data = json.loads(fh.read(_manifest.MAX_MANIFEST_BYTES + 1).decode("utf-8"))
+    except Exception:                                    # noqa: BLE001 (unreadable is "cannot tell": not ours)
+        return False
+    return (isinstance(data, dict) and _OUR_MANIFEST_KEYS <= data.keys()
+            and isinstance(data.get("schema"), int) and not isinstance(data.get("schema"), bool))
+
+
 def is_excmp(path: Path) -> bool:
     """True when this really is one of ours.
 
     The manifest is the authority, never the extension: renaming a plain zip
     to ``.excmp`` must not decide which guarantees apply to it.
+
+    And it has to be OUR manifest. Looking only for a member called ``manifest.json`` made every
+    browser extension and web-app zip "ours", and then unopenable: the restore and the test both
+    died on ``Manifest.__init__() got an unexpected keyword argument 'name'``. So: a zip holding a
+    manifest with our keys is ours under any name. A zip NAMED ``.excmp`` that holds some manifest
+    is also treated as ours, so that a damaged one is reported as a damaged ExtremeCompressor
+    archive and never quietly given to 7-Zip.
     """
     path = Path(path)
     try:
         if not zipfile.is_zipfile(path):
             return False
         with zipfile.ZipFile(path) as zf:
-            return MANIFEST_NAME in zf.namelist()
+            if MANIFEST_NAME not in zf.namelist():
+                return False
+            return path.suffix.lower() == ".excmp" or _manifest_looks_ours(zf)
     except (OSError, zipfile.BadZipFile):
         return False
 
@@ -1812,17 +1846,12 @@ def extract_any(archive: Path, out_dir: Path, ctx: StageContext,
 
 def _extract_foreign(archive: Path, out_dir: Path, ctx: StageContext,
                      password: str | None = None,
-                     include: list[str] | None = None,
-                     count_under: list[str] | None = None) -> ExtractResult:
+                     include: list[str] | None = None) -> ExtractResult:
     """Hand it to 7-Zip, then count what landed.
 
     No ledger exists, so there is nothing to verify and we say so. The count
     comes from walking the output rather than parsing 7-Zip's chatter: the
     number of files on disk is a fact, and its stdout format is not a contract.
-
-    ``count_under`` names the archive's top-level entries when ``out_dir`` is a folder
-    that already holds other things ("Extract here"): only those are walked, or the
-    count would be every file in the person's Downloads folder.
     """
     t0 = time.monotonic()
     out_dir = Path(out_dir)
@@ -1844,13 +1873,7 @@ def _extract_foreign(archive: Path, out_dir: Path, ctx: StageContext,
                 + (" with the password supplied" if password
                    else " without a password")) from exc
         raise
-    if count_under is None:
-        restored = sum(1 for p in out_dir.rglob("*") if p.is_file())
-    else:
-        restored = 0
-        for top in count_under:
-            landed = out_dir / top
-            restored += 1 if landed.is_file() else sum(1 for p in landed.rglob("*") if p.is_file())
+    restored = sum(1 for p in out_dir.rglob("*") if p.is_file())
     return ExtractResult(
         out_dir=out_dir,
         files_restored=restored,
@@ -1862,10 +1885,13 @@ def _extract_foreign(archive: Path, out_dir: Path, ctx: StageContext,
 
 # -- the Explorer verbs: "Extract here", "Extract to a new folder", "Test archive" ------------
 #
-# These start with no question asked and no destination shown, so each decides where to write
-# at the moment it RUNS (jobs run one at a time, so the second of two archives selected
-# together sees what the first one made), and none of them ever writes over something that
-# is already there.
+# These start with no question asked and no destination shown. Each restore is made in a PRIVATE
+# folder beside the archive, and only then put in place with a rename that never replaces. So the
+# names that are checked are the names that really landed (7-Zip renames ``aux`` to ``_aux``), a
+# restore of ours marks, stamps and measures only its own files and never the rest of the folder,
+# a failure leaves nothing among the person's files, and where it goes is decided at the moment
+# the job RUNS (jobs run one at a time, so the second of two archives selected together sees what
+# the first one made).
 
 _TAR_PAIRS = (".tar.gz", ".tar.bz2", ".tar.xz", ".tar.zst", ".tar.lzma", ".tar.z")
 _NOT_IN_A_NAME = frozenset('<>:"/\\|?*')
@@ -1905,29 +1931,79 @@ def folder_name_for(archive: Path) -> str:
     return cleaned
 
 
-def _claim_new_folder(archive: Path) -> Path:
-    """Make, and return, a folder beside ``archive`` that did not exist a moment ago: ``name``,
-    else ``name (2)``, ``name (3)``... ``mkdir`` without ``exist_ok`` is the claim, so neither a
-    folder nor a file of that name is ever reused, whoever else is writing here."""
-    base = folder_name_for(archive)
-    for n in range(1, 10_000):
-        candidate = archive.parent / (base if n == 1 else f"{base} ({n})")
+def _claim_private_folder(archive: Path) -> Path:
+    """Make, and return, an empty folder beside ``archive`` that nothing else knows about. The
+    restore happens in it. ``mkdir`` without ``exist_ok`` is the claim. Beside the archive, not in
+    temp, so that putting the result in place is a rename on the same drive and never a copy."""
+    for _ in range(100):
+        stage = archive.parent / f"~extracting-{os.urandom(4).hex()}"
         try:
-            candidate.mkdir()
-            return candidate
+            stage.mkdir()
+            return stage
         except FileExistsError:
             continue
         except OSError as exc:
             raise ContainerError(
                 f"could not make a folder for {archive.name} beside it ({exc.strerror or exc}). "
                 f"Use Extract… and choose another place") from exc
+    raise ContainerError(f"could not make a working folder beside {archive.name}")
+
+
+def _rename_no_replace(src: Path, dst: Path) -> None:
+    """Move ``src`` to ``dst`` on the same drive, or raise ``FileExistsError``. Never replaces.
+    Windows' rename refuses an existing name by itself; the look first is for everywhere else,
+    where a rename would silently replace a file."""
+    if os.path.lexists(dst):
+        raise FileExistsError(str(dst))
+    os.rename(src, dst)
+
+
+def _settle_as_new_folder(stage: Path, archive: Path) -> Path:
+    """Give the private folder its real name beside the archive: ``name``, else ``name (2)``,
+    ``name (3)``... An existing folder or file of that name is never reused or merged into."""
+    base = folder_name_for(archive)
+    for n in range(1, 10_000):
+        candidate = archive.parent / (base if n == 1 else f"{base} ({n})")
+        try:
+            _rename_no_replace(stage, candidate)
+            return candidate
+        except FileExistsError:
+            continue
+        except OSError as exc:
+            if os.path.lexists(candidate):               # somebody made it between the look and the rename
+                continue
+            raise ContainerError(
+                f"could not make a folder for {archive.name} beside it ({exc.strerror or exc}). "
+                f"Use Extract… and choose another place") from exc
     raise ContainerError(f"too many folders named like {base} beside {archive.name}")
+
+
+def _move_in_without_replacing(stage: Path, parent: Path) -> bool:
+    """Move everything in ``stage`` into ``parent``, all of it or none of it. False, with nothing
+    left in ``parent``, when any of the names is taken there (now, or by the time its turn comes)."""
+    tops = sorted(stage.iterdir())
+    if any(os.path.lexists(parent / top.name) for top in tops):
+        return False
+    moved: list[str] = []
+    try:
+        for top in tops:
+            _rename_no_replace(top, parent / top.name)
+            moved.append(top.name)
+    except OSError:
+        for name in reversed(moved):                     # take back what was already put there
+            try:
+                _rename_no_replace(parent / name, stage / name)
+            except OSError:
+                pass
+        return False
+    return True
 
 
 def _plain_top_names(names) -> set[str] | None:
     """The top-level names a set of archive entries lands in, or ``None`` when any entry is not a
-    plain relative path (an empty or dot component, ``..``, a drive or stream colon, a leading
-    slash). ``None`` means "do not unpack this into a folder that holds other things"."""
+    plain relative path: an empty or dot component, ``..``, a drive or stream colon, a leading
+    slash, a trailing dot or space, or a Windows device name (``aux``, ``com1.txt``: 7-Zip writes
+    those under ANOTHER name). ``None`` means "keep this archive together in a folder of its own"."""
     tops: set[str] = set()
     for raw in names:
         parts = str(raw).replace("\\", "/").split("/")
@@ -1937,10 +2013,21 @@ def _plain_top_names(names) -> set[str] | None:
             return None
         for part in parts:
             if (part in ("", ".", "..") or part != part.strip(" ") or part.endswith(".")
-                    or any(ord(c) < 32 or c in _NOT_IN_A_NAME for c in part)):
+                    or any(ord(c) < 32 or c in _NOT_IN_A_NAME for c in part)
+                    or _is_device_name(part)):
                 return None
         tops.add(parts[0])
     return tops or None
+
+
+_SUPERSCRIPT_DIGITS = str.maketrans("¹²³", "123")
+
+
+def _is_device_name(part: str) -> bool:
+    """``aux``, ``COM1.txt``, ``lpt1.tar.gz``, ``COM¹``: Windows reads the part before the first dot,
+    in any case, and takes the superscript digits for digits too."""
+    stem = part.split(".")[0].strip(" ").upper().translate(_SUPERSCRIPT_DIGITS)
+    return stem in _DEVICE_NAMES
 
 
 def extract_beside(archive: Path, mode: str, ctx: StageContext,
@@ -1948,16 +2035,24 @@ def extract_beside(archive: Path, mode: str, ctx: StageContext,
                    keyfile: Path | None = None) -> ExtractResult:
     """Unpack ``archive`` next to itself, never over anything. ``result.out_dir`` says where.
 
-    ``mode="folder"``: into a new folder named after the archive (:func:`folder_name_for`).
+    The restore is made in a private folder beside the archive (``~extracting-…``), whichever mode
+    is asked for. What happens to that folder afterwards is the mode:
 
-    ``mode="here"``: straight into the archive's own folder, but only when every top-level name
-    in the archive is free there. If one is taken (a file the person edited since), if the
-    archive cannot be listed, or if any entry is not a plain relative path, it goes to a new
-    folder instead. One right-click once put an edited ``a.txt`` back to its archived text (the I5
-    review); this is the rule that came out of it, now applied to every archive type.
+    ``mode="folder"``: it is renamed to a new folder named after the archive
+    (:func:`folder_name_for`; ``name (2)`` if that is taken).
 
-    Ours is restored with every file checked against its SHA-256; anybody else's is handed to
-    7-Zip and ``ledger_backed`` is False, as in :func:`extract_any`.
+    ``mode="here"``: each thing in it is moved into the archive's own folder, but only if every
+    one of those names is free there, and with a rename that refuses to replace. If a name is
+    taken (a file the person edited since), or the archive's entries are not plain relative paths,
+    the private folder becomes a new folder as above, so the archive stays together.
+
+    One right-click once put an edited ``a.txt`` back to its archived text (the I5 review), and a
+    later review found the check that came out of it could be fooled (a listed ``aux`` lands as
+    ``_aux``). Nothing here trusts a listing any more: the names compared are the names on disk.
+
+    An archive with nothing in it leaves no folder, and a restore that fails leaves nothing at
+    all. Ours is restored with every file checked against its SHA-256; anybody else's is handed
+    to 7-Zip and ``ledger_backed`` is False, as in :func:`extract_any`.
     """
     if mode not in ("here", "folder"):
         raise ValueError(f"unknown mode {mode!r}")
@@ -1965,31 +2060,33 @@ def extract_beside(archive: Path, mode: str, ctx: StageContext,
     parent = archive.parent
     with opened_for_reading(archive, ctx, password, keyfile) as opened:
         ours = is_excmp(opened)
-        tops: set[str] | None = None
-        if mode == "here":
+        if mode == "here" and not ours:
+            # Ours is validated name by name as it is restored (safepath). Anybody else's is
+            # 7-Zip's to interpret, so an archive with awkward names is kept in one folder.
             try:
-                listing = list_archive(opened) if ours else _list_foreign(opened, ctx, password)
-                if not listing.truncated:
-                    tops = _plain_top_names(e.name for e in listing.entries)
+                listing = _list_foreign(opened, ctx, password)
+                plain = not listing.truncated and _plain_top_names(e.name for e in listing.entries) is not None
             except EncryptedArchiveError:
-                raise
-            except Exception:                                    # noqa: BLE001 (unlistable: the safe branch)
-                tops = None
-            if tops is not None and any(os.path.lexists(parent / top) for top in tops):
-                tops = None
-        made = None if tops is not None else _claim_new_folder(archive)
-        out_dir = parent if made is None else made
+                raise                                        # before anything is made beside the archive
+            except Exception:                                # noqa: BLE001 (unlistable: the cautious branch)
+                plain = False
+            if not plain:
+                mode = "folder"
+        stage = _claim_private_folder(archive)
         try:
-            if ours:
-                return extract(opened, out_dir, ctx)
-            return _extract_foreign(opened, out_dir, ctx, password,
-                                    count_under=sorted(tops) if made is None else None)
+            result = (extract(opened, stage, ctx) if ours
+                      else _extract_foreign(opened, stage, ctx, password))
+            if not any(stage.iterdir()):                     # nothing in the archive: no empty folder
+                rmtree_force(stage)
+                result.out_dir = parent
+            elif mode == "here" and _move_in_without_replacing(stage, parent):
+                rmtree_force(stage)                          # empty now; never worth failing the job over
+                result.out_dir = parent
+            else:
+                result.out_dir = _settle_as_new_folder(stage, archive)
+            return result
         except BaseException:
-            if made is not None:
-                try:
-                    made.rmdir()               # only if nothing was put in it: rmdir refuses otherwise
-                except OSError:
-                    pass
+            rmtree_force(stage)                              # private: all of it came from this job
             raise
 
 
@@ -2040,7 +2137,14 @@ def _test_foreign(archive: Path, ctx: StageContext, password: str | None = None)
             raise EncryptedArchiveError(
                 f"{archive.name} is encrypted and cannot be tested"
                 + (" with the password supplied" if password else " without a password")) from exc
-        raise ContainerError(f"{archive.name} did not pass 7-Zip's test: {exc}") from exc
+        # One sentence. 7-Zip's own output (the command line, the paths, twenty lines of console) is
+        # in the job's log for whoever wants it; a result line is not the place for it.
+        why = ("the archive is damaged (7-Zip found data that does not match the archive's own checksums)"
+               if (classify_failure(str(exc)) == "corrupt"
+                   or any(sign in str(exc).lower() for sign in ("crc failed", "data error")))
+               else "7-Zip reported an error while reading it")
+        raise ContainerError(f"{archive.name} did not pass 7-Zip's test: {why}. "
+                             f"Nothing was written or changed") from exc
     return VerifyResult(archive=archive, ok=True, files_restored=0, verified=0,
                         elapsed_s=time.monotonic() - t0, ledger_backed=False,
                         tested=listing.file_count)
@@ -2558,12 +2662,16 @@ def _extract(archive: Path, out_dir: Path, ctx: StageContext,
                           if declared_in else stage_budget)
                 ctx.output_limit = budget
                 consumed_path = current
+                # The last stage writes into the destination itself. What was there before it ran
+                # is the person's, not this archive's output: counted, it made a restore into a
+                # folder holding more than the budget (64 MiB of anything) fail as "produced too much".
+                already = _tree_size(out_dir) if is_last else 0
                 current = stage.extract(current, dst, ctx)
                 if (sid == "dedup" and consumed_path.is_file()
                         and job_dir in consumed_path.parents):
                     # B31: the rebuilt stream replaces it; do not hold both.
                     consumed_path.unlink(missing_ok=True)
-                produced = _tree_size(current)
+                produced = _tree_size(current) - already
                 if produced > budget:
                     raise ContainerError(
                         f"stage '{sid}' produced {produced >> 20} MiB, beyond "
@@ -2594,7 +2702,7 @@ def _extract(archive: Path, out_dir: Path, ctx: StageContext,
         # one we want to have touched, and a mark is cosmetic beside that.
         # Never raises - see motw.propagate.
         from .motw import propagate as _propagate_zone
-        _propagate_zone(source_archive, out_dir)
+        _propagate_zone(source_archive, out_dir, only=manifest.inputs)
         # K2, and deliberately the last thing that touches these files: the
         # zone marker above is an alternate data stream, and writing one
         # updates the host file's last-write time.

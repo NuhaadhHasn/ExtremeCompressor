@@ -148,6 +148,12 @@ def installer_round_trip(work: Path) -> None:
         check("a setup program exists", False, "run packaging\\build.cmd first")
         return
     target = work / "installed"
+    if key_exists(UNINST_KEY):
+        # Setup adds the menu on a FIRST install only, and the uninstall at the end would remove the
+        # entry of the copy that is really installed here.
+        check("not installed before", False, "ExtremeCompressor is installed for this user; this test needs a "
+                                             "machine (or account) without it")
+        return
     if any(key_exists(k) for k in menu_keys()):
         # The product writes these keys, and so does this test: never run over somebody's real menu
         # (the uninstall at the end would remove it).

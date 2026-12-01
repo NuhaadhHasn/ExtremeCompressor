@@ -820,6 +820,12 @@ class QueueManager(QObject):
 
     # -- building the queue ------------------------------------------------
     def add_job(self, job: Job) -> Job:
+        # What the job runs with is settled now. `temp_dir` and `threads` on the queue are only the
+        # values the NEXT job is given; changing them never reaches a job that is already waiting.
+        if job.temp_dir is None:
+            job.temp_dir = Path(self.temp_dir)
+        if job.threads is None:
+            job.threads = self.threads
         self._jobs[job.id] = job
         self._order.append(job.id)
         self.jobAdded.emit(job.id)
@@ -867,6 +873,11 @@ class QueueManager(QObject):
         job = Job(inputs=[archive], out_path=archive, kind=JobKind.VERIFY)
         job.orig_bytes = archive.stat().st_size if archive.exists() else 0
         job.password = password
+        try:
+            from excmp.engine import is_ours
+            job.foreign_test = archive.is_file() and not is_ours(archive)
+        except OSError:
+            job.foreign_test = False             # unreadable: the job itself will say why
         return self.add_job(job)
 
     # -- control -----------------------------------------------------------
@@ -1003,13 +1014,15 @@ class QueueManager(QObject):
             self.queueIdle.emit()
             return
         worker: _EngineWorker
+        temp_dir = nxt.temp_dir if nxt.temp_dir is not None else self.temp_dir
+        threads = nxt.threads if nxt.threads is not None else self.threads
         if nxt.kind is JobKind.VERIFY:
-            worker = VerifyWorker(nxt, self._signals, self.temp_dir, self.threads)
+            worker = VerifyWorker(nxt, self._signals, temp_dir, threads)
         elif nxt.kind is JobKind.EXTRACT:
-            worker = ExtractWorker(nxt, self._signals, self.temp_dir, self.threads)
+            worker = ExtractWorker(nxt, self._signals, temp_dir, threads)
         else:
-            worker = CompressWorker(nxt, self._signals, self.temp_dir,
-                                    self.tools, self.threads)
+            worker = CompressWorker(nxt, self._signals, temp_dir,
+                                    self.tools, threads)
         self._active = worker
         self._active_id = nxt.id
         self._started_at = time.monotonic()

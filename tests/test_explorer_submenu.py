@@ -4,23 +4,31 @@ Up to 0.1.5 the menu was one flat verb, "Compress with ExtremeCompressor", plus 
 ``.excmp``. These tests pin the registry shape of the submenu, the upgrade from the flat menu, and
 that removing it leaves nothing behind.
 
-**Every test writes under a throwaway ``HKCU\\Software\\ExtremeCompressorTests\\<uuid>`` root, never
-under the real ``Software\\Classes``.** What this proves is the keys and values: no test here can
-click in a real Explorer, so "Windows draws it as a submenu" rests on the documented classic shape
-(``MUIVerb`` + an empty ``SubCommands`` + a nested ``shell`` key), not on an observation.
+**No test here touches the registry.** ``excmp.shellmenu`` is given an in-memory registry
+(``tests/fake_registry.py``), so a run that is killed half way cannot leave a key behind. Set
+``EXCMP_REAL_REGISTRY_TESTS=1`` to run every test a second time against the real ``winreg``, under a
+throwaway ``HKCU\\Software\\ExtremeCompressorTests\\<uuid>`` key (never the real ``Software\\Classes``):
+that is what checks the fake against Windows.
+
+What this proves is the keys and values: no test here can click in a real Explorer, so "Windows
+draws it as a submenu" rests on the documented classic shape (``MUIVerb`` + an empty
+``SubCommands`` + a nested ``shell`` key), not on an observation.
 """
 
 from __future__ import annotations
 
+import os
 import sys
 import uuid
 
 import pytest
+from fake_registry import FakeRegistry
 
 from excmp import intake as I
 from excmp import shellmenu as S
 
-pytestmark = pytest.mark.skipif(sys.platform != "win32", reason="the registry is Windows-only")
+REAL_TOO = os.environ.get("EXCMP_REAL_REGISTRY_TESTS") == "1" and sys.platform == "win32"
+windows_only = pytest.mark.skipif(sys.platform != "win32", reason="the command line refuses elsewhere")
 
 PREFIX = [r"C:\Program Files\Extreme Compressor\ExtremeCompressor.exe"]
 OLD_PREFIX = [r"C:\Old Place\ExtremeCompressor.exe"]
@@ -33,11 +41,18 @@ def by_type(ext: str) -> str:
     return rf"SystemFileAssociations\{ext}\shell\ExtremeCompressor"
 
 
-@pytest.fixture
-def root():
+@pytest.fixture(params=["fake", "real"] if REAL_TOO else ["fake"])
+def root(request, monkeypatch):
+    """The key that stands for ``Software\\Classes``. In memory unless the real run was asked for."""
+    if request.param == "fake":
+        fake = FakeRegistry()
+        monkeypatch.setattr(S, "_winreg", lambda: fake)
+        yield S.CLASSES_ROOT                             # the real name: nothing real is behind it
+        return
     import winreg
     path = rf"Software\ExtremeCompressorTests\{uuid.uuid4().hex}"
     assert not path.lower().startswith(r"software\classes")
+    winreg.CloseKey(winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER, path, 0, winreg.KEY_WRITE))
     yield path
     S._delete_tree(winreg.HKEY_CURRENT_USER, path)
     try:
@@ -46,8 +61,24 @@ def root():
         pass
 
 
+def test_the_default_run_cannot_reach_the_real_registry(root, monkeypatch):
+    """The guard for this file's first promise. With the fake in place, an install must not make one
+    call into the real ``winreg`` module: every function of it is replaced by one that fails."""
+    if not isinstance(S._winreg(), FakeRegistry):
+        pytest.skip("this is the real-registry run that was asked for")
+    if sys.platform == "win32":
+        import winreg
+        for name in ("OpenKey", "OpenKeyEx", "CreateKey", "CreateKeyEx", "SetValueEx", "DeleteKey", "DeleteValue"):
+            monkeypatch.setattr(winreg, name, lambda *a, _n=name, **k: pytest.fail(f"real winreg.{_n} was called"))
+    S.install(PREFIX, root=root, check_exists=False)
+    assert S.status(PREFIX, root=root).installed
+    S.repair(PREFIX, root=root, check_exists=False)
+    S.uninstall(root=root)
+    assert _tree(root) == {}
+
+
 def _raw(root, sub, name=""):
-    import winreg
+    winreg = S._winreg()
     with winreg.OpenKey(winreg.HKEY_CURRENT_USER, rf"{root}\{sub}") as key:
         return winreg.QueryValueEx(key, name)
 
@@ -57,7 +88,7 @@ def _read(root, sub, name=""):
 
 
 def _exists(root, sub):
-    import winreg
+    winreg = S._winreg()
     try:
         winreg.CloseKey(winreg.OpenKey(winreg.HKEY_CURRENT_USER, rf"{root}\{sub}"))
         return True
@@ -66,20 +97,20 @@ def _exists(root, sub):
 
 
 def _put(root, sub, name, value):
-    import winreg
+    winreg = S._winreg()
     with winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER, rf"{root}\{sub}", 0, winreg.KEY_WRITE) as key:
         winreg.SetValueEx(key, name, 0, winreg.REG_SZ, value)
 
 
 def _delete_value(root, sub, name):
-    import winreg
+    winreg = S._winreg()
     with winreg.OpenKey(winreg.HKEY_CURRENT_USER, rf"{root}\{sub}", 0, winreg.KEY_ALL_ACCESS) as key:
         winreg.DeleteValue(key, name)
 
 
 def _tree(root):
     """Every key and (name, value) under the throwaway root, for before/after comparison."""
-    import winreg
+    winreg = S._winreg()
     out = {}
 
     def walk(path):
@@ -100,7 +131,7 @@ def _tree(root):
 
 def _submenu(root, cascade):
     """``[(caption, command)]`` in the order Explorer shows them: the nested verbs by key name."""
-    import winreg
+    winreg = S._winreg()
     with winreg.OpenKey(winreg.HKEY_CURRENT_USER, rf"{root}\{cascade}\shell") as key:
         names = sorted(winreg.EnumKey(key, i) for i in range(winreg.QueryInfoKey(key)[0]))
     return [(_read(root, rf"{cascade}\shell\{n}", "MUIVerb"), _read(root, rf"{cascade}\shell\{n}\command"))
@@ -133,7 +164,7 @@ def _install_the_old_flat_menu(root, prefix=OLD_PREFIX):
 def test_the_entry_is_a_cascade_not_a_command(root, cascade):
     """``MUIVerb`` is the caption, an EMPTY ``SubCommands`` says "my entries are in my own shell key",
     and the key has no ``command`` of its own (a key with both shows as a plain entry)."""
-    import winreg
+    winreg = S._winreg()
     S.install(PREFIX, root=root, check_exists=False)
     assert _read(root, cascade, "MUIVerb") == "ExtremeCompressor"
     assert _raw(root, cascade, "SubCommands") == ("", winreg.REG_SZ)
@@ -146,7 +177,7 @@ def test_there_is_one_entry_per_place_and_the_old_flat_one_is_not_written(root):
     """ONE cascading entry: the only verb of ours under ``*\\shell`` and ``Directory\\shell``."""
     S.install(PREFIX, root=root, check_exists=False)
     for parent in (r"*\shell", r"Directory\shell", r"SystemFileAssociations\.zip\shell"):
-        assert S._subkeys(__import__("winreg").HKEY_CURRENT_USER, rf"{root}\{parent}") == ["ExtremeCompressor"]
+        assert S._subkeys(S._winreg().HKEY_CURRENT_USER, rf"{root}\{parent}") == ["ExtremeCompressor"]
 
 
 @pytest.mark.parametrize("cascade", [FILES, FOLDERS])
@@ -191,7 +222,7 @@ def test_the_layout_the_documentation_quotes_is_the_one_installed(root):
 
 
 def test_a_line_separates_the_archive_entries_from_the_compress_ones(root):
-    import winreg
+    winreg = S._winreg()
     S.install(PREFIX, root=root, check_exists=False)
     assert _raw(root, by_type(".zip") + r"\shell\70Compress", "CommandFlags") == (0x20, winreg.REG_DWORD)
     with pytest.raises(FileNotFoundError):                  # no line above the first entry of a short menu
@@ -312,7 +343,7 @@ def test_status_of_nothing(root):
     FOLDERS + r"\shell",                                    # the cascade is there, its entries are not
 ])
 def test_status_reports_a_half_installed_submenu_and_install_repairs_it(root, gone):
-    import winreg
+    winreg = S._winreg()
     S.install(PREFIX, root=root, check_exists=False)
     whole = _tree(root)
     S._delete_tree(winreg.HKEY_CURRENT_USER, rf"{root}\{gone}")
@@ -470,6 +501,7 @@ def cli(root, monkeypatch, tmp_path):
     return run
 
 
+@windows_only
 def test_the_cli_says_what_the_submenu_holds(cli, capsys):
     assert cli("install") == 0
     out = capsys.readouterr().out
@@ -480,8 +512,9 @@ def test_the_cli_says_what_the_submenu_holds(cli, capsys):
     assert capsys.readouterr().out.strip() == "installed"
 
 
+@windows_only
 def test_the_cli_reports_a_half_installed_submenu(cli, root, capsys):
-    import winreg
+    winreg = S._winreg()
     cli("install")
     S._delete_tree(winreg.HKEY_CURRENT_USER, rf"{root}\{by_type('.zip')}")
     capsys.readouterr()
@@ -493,6 +526,7 @@ def test_the_cli_reports_a_half_installed_submenu(cli, root, capsys):
     assert cli("status") == 0
 
 
+@windows_only
 def test_the_cli_reports_the_old_flat_menu_and_install_replaces_it(cli, root, capsys):
     _install_the_old_flat_menu(root, [str(cli.exe)])
     assert cli("status") == 2
@@ -504,6 +538,7 @@ def test_the_cli_reports_the_old_flat_menu_and_install_replaces_it(cli, root, ca
     assert _tree(root) == {}
 
 
+@windows_only
 def test_the_cli_repair_updates_a_menu_and_never_adds_one(cli, root, capsys):
     assert cli("repair") == 0
     assert "nothing to bring up to date" in capsys.readouterr().out
@@ -512,3 +547,47 @@ def test_the_cli_repair_updates_a_menu_and_never_adds_one(cli, root, capsys):
     assert cli("repair") == 0
     assert "up to date" in capsys.readouterr().out
     assert cli("status") == 0
+
+
+# -- the installer: add on a first install, only repair on an update ----------------------------
+
+def _iss() -> str:
+    from pathlib import Path
+    return (Path(__file__).resolve().parent.parent / "packaging" / "installer.iss").read_text(encoding="utf-8")
+
+
+def _run_lines(action: str) -> list[str]:
+    return [line for line in _iss().splitlines()
+            if line.startswith("Filename:") and f'Parameters: "shell {action}"' in line]
+
+
+def test_the_installer_adds_the_menu_on_a_first_install_only():
+    """Setup remembers a ticked task. ``shell install`` on every update put the menu back for a person
+    who had removed it in Settings (the in-app update is a silent Setup run)."""
+    (install,) = _run_lines("install")
+    assert "Tasks: contextmenu" in install and "Check: FirstInstall" in install
+    (task,) = [line for line in _iss().splitlines() if line.startswith("Name: contextmenu")]
+    assert "Check: FirstInstall" in task                     # no box to tick on an update either
+
+
+def test_the_installer_repairs_on_an_update_and_never_adds():
+    (repair,) = _run_lines("repair")
+    assert "Check: IsUpgrade" in repair and "Tasks:" not in repair
+    # ... and `repair` is the call that adds nothing where there is no menu (tested above).
+
+
+def test_the_installer_knows_an_update_by_the_uninstall_entry_of_this_very_app():
+    import re
+    text = _iss()
+    app_id = re.search(r"^AppId=\{(\{[0-9A-F-]+\})", text, re.M).group(1)
+    looked_up = re.search(r"WasInstalled := RegKeyExists\(HKEY_CURRENT_USER,\s*'([^']+)'\)", text).group(1)
+    assert looked_up == rf"Software\Microsoft\Windows\CurrentVersion\Uninstall\{app_id}_is1"
+    # Decided before anything is installed: once [Run] runs, the entry exists on a first install too.
+    setup = text[text.index("function InitializeSetup()"):]
+    assert "WasInstalled :=" in setup[:setup.index("end;")]
+
+
+def test_the_uninstaller_still_removes_the_whole_menu():
+    lines = [line for line in _iss().splitlines() if 'Parameters: "shell uninstall"' in line]
+    assert lines == ['Filename: "{app}\\excmp.exe"; Parameters: "shell uninstall"; Flags: runhidden; '
+                     'RunOnceId: "RemoveShellMenu"']

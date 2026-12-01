@@ -22,19 +22,24 @@ it.
   archive", and on an `.excmp` "Compare with a folder…". Still per user, with no administrator and nothing loaded into Explorer.
   Other archive types keep their default program: the submenu is added beside it (`SystemFileAssociations`), and only `.excmp`
   is associated with the app, as before. Windows 11 shows the entry under "Show more options".
-- **"Extract here" and "Extract to a new folder" start at once and never replace anything.** "Extract here" unpacks beside the
-  archive only when every top-level name in it is free there; otherwise, and for an archive whose entries are not plain paths,
-  everything goes to a new folder. A new folder is named after the archive and an existing one is never reused (`name (2)`). The
-  place is chosen when the job runs, so several archives selected together cannot pick the same folder. They queue, one row
-  each on the Activity tab, and the result is said in the window.
+- **"Extract here" and "Extract to a new folder" start at once and never replace anything.** Both restore into a private folder
+  beside the archive (`~extracting-…`) and only then put the files in place, with a move that refuses to replace. "Extract here"
+  moves them into the archive's folder when every name that really landed is free there; otherwise, and for an archive whose
+  entries are not plain paths or use a Windows device name (`aux`, `com1.txt`), everything goes to a new folder. A new folder is
+  named after the archive and an existing one is never reused (`name (2)`). The other files in the folder are never marked,
+  re-dated or counted; a restore that fails or is cancelled leaves nothing behind; an empty archive leaves no folder. The place
+  is chosen when the job runs, so several archives selected together cannot pick the same folder. They queue, one row each on
+  the Activity tab, and the result is said in the window.
 - **"Test archive" works on other formats, and says what it is.** For an `.excmp` it is the full check against the SHA-256
   ledger. For anything else it is 7-Zip's own test (the archive's own checksums), reported as "7-Zip's test found no error", never
   as "verified": such an archive has no ledger. Before, the menu refused these archives.
 - **"Compress to an .excmp here".** Analyses the items and starts with the suggested profile: `<name>.excmp` beside the first
-  item, never over an existing file or a name a queued job is about to write. It ignores the one-off settings in Advanced, and it
-  does not start by itself when items are already waiting on the Compress tab.
+  item, never over an existing file or a name a queued job is about to write, and never inside one of its own items. Items from
+  one folder that arrive within 2.5 seconds of each other are one archive (Explorer hands a selection over item by item);
+  another folder, or a later click, is its own archive. It ignores the one-off settings in Advanced, and it does not start by
+  itself when items are already waiting on the Compress tab.
 - **`excmp shell repair`.** Brings a menu that is already there up to date and adds nothing when there is none. The installer
-  runs it on an update when its menu box is not ticked.
+  runs it on every update.
 
 ### Changed
 
@@ -47,9 +52,22 @@ it.
   submenu and a submenu that starts another copy, and offer the repair.
 - **"Extract here" from Explorer means here.** It used to go to a folder named after the archive unless the archive held a single
   folder. It now unpacks beside the archive whenever nothing there would be replaced.
+- **The installer adds the Explorer menu on a first install only.** Its tick box is not shown on an update, and an update only
+  brings an existing menu up to date. Before, Setup remembered the ticked box and put the menu back on every update for a
+  person who had removed it in Settings.
+- **A queued job keeps the worker threads and the temporary folder it was queued with.** They were queue-wide and read when a
+  job started, so queuing another job changed the ones still waiting.
 
 ### Fixed
 
+- **A zip that merely contains a `manifest.json` can be opened again.** A browser extension, a web app or a game mod was taken
+  for an ExtremeCompressor archive and could not be restored or listed ("Manifest.__init__() got an unexpected keyword
+  argument"). An archive is ours only when its manifest is ours; a file named `.excmp` with a damaged manifest is still
+  reported as a damaged archive of ours, never handed to 7-Zip.
+- **A restore into a folder that already holds files leaves those files alone.** It copied the archive's "downloaded from the
+  internet" mark onto every file in the destination, which also changed their modification times, and it counted them against
+  the archive's size limit, so a restore into a folder holding more than 64 MiB failed with "produced too much". Only the files
+  that came out of the archive are marked and counted now.
 - **The notification after a check no longer says "Compression finished: saved 0 B (0%)".** It says "Archive check finished".
 - **A restored archive with no ledger is no longer summed up as "0 hash(es) verified byte-identical"** on the Restore tab. It
   says that the archive carries no saved fingerprints and nothing could be checked.

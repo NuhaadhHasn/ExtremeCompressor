@@ -85,8 +85,13 @@ def write_zone(target: Path, zone: str) -> None:
         fh.write(data)
 
 
-def propagate(archive: Path, out_dir: Path) -> int:
+def propagate(archive: Path, out_dir: Path, only=None) -> int:
     """Copy the archive's zone onto every file extracted from it.
+
+    ``only`` names those files (paths relative to ``out_dir``: the archive's ledger). Without it
+    every file under ``out_dir`` is marked, which is right only when the folder holds nothing else.
+    A restore into a folder that already had files in it used to mark them all as downloaded, and
+    writing the stream moved each one's modification time: the engine now always passes the ledger.
 
     Returns how many files were marked. Zero is a perfectly normal answer: the
     archive was not downloaded, or the destination filesystem has no streams.
@@ -104,7 +109,8 @@ def propagate(archive: Path, out_dir: Path) -> int:
         return 0
 
     marked = 0
-    for path in out_dir.rglob("*"):
+    candidates = out_dir.rglob("*") if only is None else (out_dir / name for name in only)
+    for path in candidates:
         if not path.is_file():
             continue          # directories carry no mark of their own
         try:

@@ -11,6 +11,8 @@ title counts what is waiting, and one click goes there.
 
 from __future__ import annotations
 
+import time
+from dataclasses import dataclass
 from pathlib import Path
 
 from PySide6.QtCore import (QRect, QSettings, QSize, Qt, QThreadPool, QTimer,
@@ -155,6 +157,15 @@ def _is_under(path: Path, root: Path) -> bool:
     return True
 
 
+@dataclass
+class _QuickRequest:
+    """One "Compress to an .excmp here" click that is waiting for the Compress tab."""
+
+    parent: Path                 # the folder the items are in: one request never spans two
+    paths: list[Path]
+    last: float                  # time.monotonic() of its newest item
+
+
 def unique_path(path: Path) -> Path:
     """``out.excmp`` → ``out (2).excmp`` if needed.
 
@@ -216,7 +227,13 @@ class MainWindow(QMainWindow):
         # Explorer starts one process per selected item and they do not all arrive in the same
         # instant. The quick compression waits until no new item has come for this long, so six
         # selected files become one archive and not "the first two" and "the other four".
-        self.quick_quiet_ms = 1500
+        # 2.5 s, restarted by every arrival. Shorter and one selection splits into two archives when
+        # a process is slow to start (measured gap that split it at 1.5 s: about 1.85 s); longer and
+        # a single item waits that much before it starts. The analysis runs meanwhile, so the wait
+        # is only felt on small items.
+        self.quick_quiet_ms = 2500
+        self._quick_parent: Path | None = None           # the folder the request on the tab came from
+        self._quick_waiting: list[_QuickRequest] = []    # requests whose turn has not come
         self._quick_timer = QTimer(self)
         self._quick_timer.setSingleShot(True)
         self._quick_timer.timeout.connect(self._maybe_start_quick)
@@ -802,6 +819,8 @@ class MainWindow(QMainWindow):
         # now choosing, so nothing starts by itself. (`_quick_compress` sets the flag again after.)
         self._quick_start = False
         self._quick_timer.stop()
+        if self._quick_waiting:
+            QTimer.singleShot(0, self._next_quick)       # a no-op when `_quick_show` is the caller
         known = {str(p).lower() for p in self._pending}
         for path in paths:
             if str(path).lower() not in known:
@@ -928,22 +947,72 @@ class MainWindow(QMainWindow):
 
     # -- "Compress to an .excmp here" ---------------------------------------------------------
     def _quick_compress(self, paths: list[Path]) -> None:
-        """Analyse, then start with the suggested profile: ``<first name>.excmp`` beside the first
-        item, with none of Advanced's one-off settings (no password, no split, always .excmp).
+        """Analyse, then start with the suggested profile: ``<first name>.excmp`` beside the items,
+        with none of Advanced's one-off settings (no password, no split, always .excmp).
 
-        Only when the Compress tab is empty. If something is already waiting there, the person is
-        in the middle of choosing: these join the list and nothing starts by itself.
+        **What is one request.** Items from the SAME folder that arrive within the quiet period of
+        each other: that is one selection in Explorer, handed over by one process per item. Anything
+        else is a request of its own and gets its own archive, however long the first one's analysis
+        takes: another folder, or the same folder after the quiet period. (The merge used to last
+        as long as the analysis, so a right-click somewhere else joined it, and a folder followed by
+        its parent gave an archive written inside its own input.)
+
+        Requests take the Compress tab one at a time. If the person has items of their own waiting
+        there, a request joins that list and nothing starts by itself.
         """
-        self.tabs.setCurrentWidget(self._scroll)
-        if self._pending and not self._quick_start:
-            self.add_paths(paths)
-            self.banner.show_message(
-                self.tr("Added to the items already waiting on the Compress tab. Nothing was started: "
-                        "press Compress when you are ready."), tone="info")
+        groups: dict[Path, list[Path]] = {}
+        for path in paths:
+            groups.setdefault(path.parent, []).append(path)
+        for parent, group in groups.items():
+            self._quick_take(parent, group)
+
+    def _quick_take(self, parent: Path, group: list[Path]) -> None:
+        now = time.monotonic()
+        if self._quick_start and parent == self._quick_parent and self._quick_timer.isActive():
+            self._quick_show(parent, group)              # still the same click: one archive
             return
-        self.add_paths(paths)
+        newest = self._quick_waiting[-1] if self._quick_waiting else None
+        if (newest is not None and newest.parent == parent
+                and (now - newest.last) * 1000 <= self.quick_quiet_ms):
+            newest.paths += [p for p in group if p not in newest.paths]
+            newest.last = now
+            return
+        if self._quick_start or self._quick_waiting:
+            self._quick_waiting.append(_QuickRequest(parent, list(group), now))     # its turn comes
+            return
+        if self._pending:
+            self._join_what_is_waiting(group)
+            return
+        self._quick_show(parent, group)
+
+    def _quick_show(self, parent: Path, group: list[Path], quiet_ms: int | None = None) -> None:
+        """Put a request on the Compress tab (or add to the one that is there): visible and analysed
+        at once, started when the quiet period ends."""
+        self.tabs.setCurrentWidget(self._scroll)
+        self.add_paths(group)
         self._quick_start = True
-        self._quick_timer.start(self.quick_quiet_ms)
+        self._quick_parent = parent
+        self._quick_timer.start(self.quick_quiet_ms if quiet_ms is None else quiet_ms)
+
+    def _join_what_is_waiting(self, group: list[Path]) -> None:
+        self.tabs.setCurrentWidget(self._scroll)
+        self.add_paths(group)
+        self.banner.show_message(
+            self.tr("Added to the items already waiting on the Compress tab. Nothing was started: "
+                    "press Compress when you are ready."), tone="info")
+
+    def _next_quick(self) -> None:
+        """Give the Compress tab to the next waiting request, once the one before it is queued."""
+        while self._quick_waiting and not self._quick_start:
+            request = self._quick_waiting.pop(0)
+            alive = [p for p in request.paths if p.exists()]
+            if not alive:
+                continue
+            if self._pending:                            # the person started choosing in the meantime
+                self._join_what_is_waiting(alive)
+                continue
+            waited_ms = int((time.monotonic() - request.last) * 1000)
+            self._quick_show(request.parent, alive, max(0, self.quick_quiet_ms - waited_ms))
 
     def _maybe_start_quick(self) -> None:
         """Start the quick compression once BOTH are true: no new item has arrived for the quiet
@@ -964,13 +1033,31 @@ class MainWindow(QMainWindow):
             n += 1
         return candidate
 
+    def _quick_output_for(self, inputs: list[Path]) -> Path | None:
+        """``<first name>.excmp`` beside the items, or ``None`` when "beside" does not exist: the
+        archive would land inside one of its own inputs (a whole drive has no folder around it)."""
+        first = inputs[0]
+        parent = first.parent
+        if parent == first or any(inp == parent or inp in parent.parents for inp in inputs):
+            return None
+        stem = first.name if first.is_dir() else (first.stem or first.name)
+        return self._free_archive_path(parent / f"{stem}.excmp")
+
     def _start_quick_compression(self) -> None:
         inputs = list(self._pending)
+        self._quick_parent = None
+        if self._quick_waiting:
+            QTimer.singleShot(0, self._next_quick)
         if not inputs:
             return
-        first = inputs[0]
-        stem = first.name if first.is_dir() else (first.stem or first.name)
-        out = self._free_archive_path(first.parent / f"{stem}.excmp")
+        out = self._quick_output_for(inputs)
+        if out is None:
+            self.banner.show_message(
+                self.tr("Nothing was started: the archive would be written inside %s, which is one of "
+                        "the items. Choose another folder under Advanced, then press Compress.")
+                % (inputs[0].name or str(inputs[0])), tone="warn")
+            self._refresh_actions()
+            return
         profile = self.presets.current_profile()
         summary = self._summary
         if summary is not None and self._infos:
@@ -992,6 +1079,8 @@ class MainWindow(QMainWindow):
     def clear_pending(self) -> None:
         self._quick_start = False
         self._quick_timer.stop()
+        if self._quick_waiting:
+            QTimer.singleShot(0, self._next_quick)
         self._pending.clear()
         self._infos = []
         self._summary = None
@@ -1117,6 +1206,8 @@ class MainWindow(QMainWindow):
         self._analyses_out = max(0, self._analyses_out - 1)
         self._quick_start = False            # nothing to start: the card says what went wrong
         self._quick_timer.stop()
+        if self._quick_waiting:
+            QTimer.singleShot(0, self._next_quick)
         self.analysis_card.set_error(message)
         self._summary = None
         self._forget_measurements()

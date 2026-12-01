@@ -112,7 +112,9 @@ class QueueTable(QTreeWidget):
         if job.kind is JobKind.EXTRACT:
             kind = "extract"
         elif job.kind is JobKind.VERIFY:
-            kind = "verify"
+            # "verify" is the check against the SHA-256 ledger. An archive that has none gets 7-Zip's
+            # own test, and the row must not borrow the stronger word.
+            kind = "test" if getattr(job, "foreign_test", False) else "verify"
         else:
             kind = job.profile.value
         if job.state is JobState.DONE and job.kind is JobKind.COMPRESS and job.final_bytes:

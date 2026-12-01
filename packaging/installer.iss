@@ -43,7 +43,9 @@ VersionInfoVersion={#AppVersion}.0
 VersionInfoProductVersion={#AppVersion}
 
 [Tasks]
-Name: contextmenu; Description: "Add ""ExtremeCompressor"" (compress, extract, test) to the Explorer right-click menu"; GroupDescription: "Explorer:"
+; Offered on a FIRST install only. Setup remembers a ticked box, so asking again on every update put the menu back
+; for a person who had removed it in Settings. After the first install the menu is switched in Settings.
+Name: contextmenu; Description: "Add ""ExtremeCompressor"" (compress, extract, test) to the Explorer right-click menu"; GroupDescription: "Explorer:"; Check: FirstInstall
 Name: desktopicon; Description: "Create a desktop shortcut"; GroupDescription: "Shortcuts:"; Flags: unchecked
 
 [Files]
@@ -58,12 +60,12 @@ Name: "{group}\ExtremeCompressor"; Filename: "{app}\ExtremeCompressor.exe"
 Name: "{autodesktop}\ExtremeCompressor"; Filename: "{app}\ExtremeCompressor.exe"; Tasks: desktopicon
 
 [Run]
-; `shell install` writes the whole submenu and takes away what an older version wrote (up to 0.1.5 the menu was
-; one flat "Compress with ExtremeCompressor" verb), so an update leaves the new menu and no duplicate entry.
-Filename: "{app}\excmp.exe"; Parameters: "shell install"; Flags: runhidden; Tasks: contextmenu
-; Task not ticked: a menu that is ALREADY there (added later from Settings) is still brought up to date, and a
-; person with no menu gets none (`shell repair` adds nothing where nothing is installed).
-Filename: "{app}\excmp.exe"; Parameters: "shell repair"; Flags: runhidden; Tasks: not contextmenu
+; A first install ADDS the menu when its box is ticked.
+Filename: "{app}\excmp.exe"; Parameters: "shell install"; Flags: runhidden; Tasks: contextmenu; Check: FirstInstall
+; An update never adds it. `shell repair` brings a menu that is ALREADY there up to date (it replaces the one flat
+; "Compress with ExtremeCompressor" verb of 0.1.5 and earlier with the submenu, so nothing shows twice) and does
+; nothing for a person who has no menu, whether they never added it or removed it in Settings.
+Filename: "{app}\excmp.exe"; Parameters: "shell repair"; Flags: runhidden; Check: IsUpgrade
 Filename: "{app}\ExtremeCompressor.exe"; Description: "Launch ExtremeCompressor"; Flags: nowait postinstall skipifsilent
 
 [UninstallRun]
@@ -92,8 +94,25 @@ begin
     MsgBox('ExtremeCompressor is running. Close it, then ' + Action + ' again.', mbError, MB_OK);
 end;
 
+var
+  WasInstalled: Boolean;   // an earlier version was installed for this user when Setup started
+
+function IsUpgrade(): Boolean;
+begin
+  Result := WasInstalled;
+end;
+
+function FirstInstall(): Boolean;
+begin
+  Result := not WasInstalled;
+end;
+
 function InitializeSetup(): Boolean;
 begin
+  // Looked up here, before anything is installed: by the time [Run] runs, this key exists either way.
+  // The GUID is AppId above.
+  WasInstalled := RegKeyExists(HKEY_CURRENT_USER,
+    'Software\Microsoft\Windows\CurrentVersion\Uninstall\{7D57A03D-876B-4BF2-9569-D11D4F586D01}_is1');
   Result := WindowGone(WizardSilent(), 'run Setup');
 end;
 

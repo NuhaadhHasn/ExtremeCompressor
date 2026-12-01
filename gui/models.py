@@ -99,6 +99,13 @@ class Job:
     #: both pick the same free name; `out_path` is the archive's folder until then, and the real
     #: place once the job is done. Empty: restore to `out_path`, as the Restore tab asks.
     dest_mode: str = ""
+    #: The worker threads and the temporary folder this job was QUEUED with (`QueueManager.add_job`
+    #: fills them in). They used to be the queue's own values, read when a job started, so whatever
+    #: was queued last decided them for every job still waiting.
+    threads: int | None = None
+    temp_dir: Path | None = None
+    #: A check of an archive that is not ours: 7-Zip's test, shown as "test" and never as "verify".
+    foreign_test: bool = False
     result: object | None = None      # CompressResult | ExtractResult
     error: str = ""
     log: list[str] = field(default_factory=list)

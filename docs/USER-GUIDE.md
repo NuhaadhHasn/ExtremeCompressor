@@ -60,7 +60,8 @@ Lossy shrinking (re-encoding video or audio) is **not** available. The app has a
 3. The installer works for your user only. It does not need administrator rights.
 4. On the options page you can tick:
    - **Add "ExtremeCompressor" (compress, extract, test) to the Explorer right-click menu** (ticked by
-     default; see [9](#9-the-explorer-right-click-menu))
+     default; see [9](#9-the-explorer-right-click-menu)). This box is shown the first time you install.
+     An update does not ask again: it keeps the menu as you have it.
    - **Create a desktop shortcut** (off by default)
 5. Finish. You can launch the app from the last page, or from the Start menu.
 
@@ -721,13 +722,13 @@ Right-click a file, a folder or an archive and point at **ExtremeCompressor**. A
 | Entry | What happens |
 |---|---|
 | **Compress…** | The app opens on the Compress tab with the items added and analysed, and a profile suggested. You choose and press Compress. Select many items and right-click once: they all arrive in one window. |
-| **Compress to an .excmp here** | The app analyses the items and starts at once with the profile it suggests. The archive is named after the first item and is written beside it (`Holiday` becomes `Holiday.excmp`; if that name is taken, `Holiday (2).excmp`). It is always a plain `.excmp`: a password, a split or another format set in Advanced is not used. Several selected items become one archive: the app waits about a second and a half after the last item arrives before it starts, because Explorer hands the items over one by one. If items are already waiting on the Compress tab, the new ones are added to them and nothing starts by itself. |
+| **Compress to an .excmp here** | The app analyses the items and starts at once with the profile it suggests. The archive is named after the first item and is written beside it (`Holiday` becomes `Holiday.excmp`; if that name is taken, `Holiday (2).excmp`). It is always a plain `.excmp`: a password, a split or another format set in Advanced is not used. Several selected items become one archive: Explorer hands them over one by one, so the app waits until no new item from that folder has arrived for about two and a half seconds, and then starts. Anything else is its own archive: items from another folder, or a second click later on. (If an item arrives later than that, it becomes a second archive.) The archive is never written inside one of its own items: for a whole drive, which has no folder around it, nothing starts and the window says so. If items are already waiting on the Compress tab, the new ones are added to them and nothing starts by itself. |
 
 **On an archive** (the two entries above, and these)
 
 | Entry | What happens |
 |---|---|
-| **Extract here** | Starts at once. The files go into the folder the archive is in. If a name from the archive already exists there, nothing is replaced: everything goes into a new folder named after the archive instead. |
+| **Extract here** | Starts at once. The files end up in the folder the archive is in, and nothing there is ever replaced. If a name from the archive already exists there, everything goes into a new folder named after the archive instead. |
 | **Extract to a new folder** | Starts at once. The files go into a new folder beside the archive, named after it (`photos.zip` gives `photos`). A folder that already exists is never reused: the next free name is taken (`photos (2)`). |
 | **Extract…** | Opens the Restore tab with the archive filled in. You pick the folder and press Restore. |
 | **Test archive** | Starts a check at once. Nothing is restored to your folders. For an `.excmp` this is the full check: every file is restored to a temporary folder and compared with its saved fingerprint (SHA-256). For any other archive it is 7-Zip's own test, which reads every file and checks the archive's own checksums. Such an archive has no saved fingerprints, and the result says so: it is never called "verified". |
@@ -741,11 +742,24 @@ others) need the full 7-Zip installed; if it is missing the app says so and noth
 A compressed tar (`.tar.gz`, `.tgz`, `.tar.xz`, `.txz` and the like) is unpacked one layer at a time, as 7-Zip
 does it: extracting it gives the `.tar`, and extracting that gives the files.
 
+**How the two "start at once" extracts work.** The archive is first restored into a private folder
+beside it, named `~extracting-` and a few letters. You may see it while a large archive is being
+restored. Only when the restore is complete (and, for an `.excmp`, every file has passed its check) are
+the files put in place: moved into the archive's folder, or the private folder is given its real name.
+The move refuses to replace anything. So:
+
+- the other files in the folder are never touched, changed or counted;
+- if the restore fails or you cancel it, the private folder is removed and nothing is left among your
+  files;
+- an archive with nothing in it leaves no empty folder.
+
 **What you see.** The entries that start at once show their work on the **Activity** tab: one row per
-archive, with its progress, and the result above the list when it ends. Select several archives and
-choose an entry once: each becomes its own row and they run one after the other. The result is always said
-in the window. No message box appears. A password-protected `.excmp` is asked for its password first, one
-archive at a time.
+archive, with its progress, and the result above the list when it ends. The row says "verify" for the
+check of an `.excmp` and "test" for 7-Zip's test of another archive. Select several archives and
+choose an entry once: each becomes its own row and they run one after the other. A job keeps the
+worker threads and the temporary folder it was queued with: queuing another job does not change it. The
+result is always said in the window. No message box appears. A password-protected `.excmp` is asked for
+its password first, one archive at a time.
 
 A caption cannot show the name of the file you clicked (that needs a program loaded into Explorer, which
 this app does not do). So the entry reads "Extract to a new folder", not "Extract to photos\".
@@ -765,10 +779,11 @@ it, and nothing else about `.zip`, `.7z` or the rest is changed.
   - "On, but it starts a different copy of ExtremeCompressor." (button: Repair)
   - "The menu from an older version is there. Repair replaces it with the submenu." (button: Repair)
 - Or from the command line: `excmp shell install`, `excmp shell uninstall`, `excmp shell status`.
-- The installer can add it for you (a tick box on the options page), and the uninstaller removes it.
+- The installer can add it for you the first time you install (a tick box on the options page), and the
+  uninstaller removes it. An update never adds it: if you removed the menu in Settings, it stays removed.
 
 **After an update.** Versions up to 0.1.5 added one entry, "Compress with ExtremeCompressor". An update
-replaces it with the submenu. You do not get both.
+replaces it with the submenu. You do not get both. If you have no menu, an update leaves it that way.
 
 If the app is already open, a second start (from Explorer) hands its work to the open window and closes
 itself. You never get two windows.
@@ -1185,7 +1200,7 @@ version added. `uninstall` removes all of it, old and new.
 
 For the last three, run `excmp shell install`.
 
-`repair` is what the installer runs on an update when its menu box is not ticked: it brings a menu that is
+`repair` is what the installer runs on every update: it brings a menu that is
 already there up to date and adds nothing when there is none.
 See [9](#9-the-explorer-right-click-menu).
 

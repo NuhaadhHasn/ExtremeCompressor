@@ -528,7 +528,7 @@ def test_items_that_arrive_a_moment_apart_still_become_one_archive(qtbot, win, t
     a, b, c = (tmp_path / n for n in ("alpha.txt", "beta.txt", "gamma.txt"))
     for item in (a, b, c):
         item.write_text(item.name * 800)
-    win.quick_quiet_ms = 1200
+    win.quick_quiet_ms = 3000                                # long: a loaded machine must not turn this into luck
     win.queue.pause()
     with qtbot.waitSignal(win.analysisFinished, timeout=120_000):
         _send(win, "compress-here", a)                       # analysed at once: nothing must start yet
@@ -538,7 +538,7 @@ def test_items_that_arrive_a_moment_apart_still_become_one_archive(qtbot, win, t
     _send(win, "compress-here", c)
     assert win.queue.jobs == []
     qtbot.waitUntil(lambda: len(win.queue.jobs) == 1, timeout=120_000)
-    qtbot.wait(1500)                                         # ... and no second archive follows
+    qtbot.wait(3300)                                         # ... and no second archive follows
     (job,) = win.queue.jobs
     assert job.inputs == [a, b, c] and job.out_path == tmp_path / "alpha.excmp"
     assert job.summary is not None and job.summary.total_bytes == sum(p.stat().st_size for p in (a, b, c))

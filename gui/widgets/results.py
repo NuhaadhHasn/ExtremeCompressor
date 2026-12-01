@@ -231,14 +231,29 @@ class ResultsPanel(QFrame):
         actually re-read, not "OK" - the number is the evidence, and a bare
         "OK" is what every archiver already says without checking."""
         verified = getattr(job.result, "verified", 0)
-        self.hero.setText(self.tr("Verified 1 file") if verified == 1
-                          else self.tr("Verified %d files") % verified)
+        if getattr(job.result, "ledger_backed", True):
+            self.hero.setText(self.tr("Verified 1 file") if verified == 1
+                              else self.tr("Verified %d files") % verified)
+            self.subline.setText(self.tr(
+                "Every file was restored to a temporary folder and its SHA-256 "
+                "compared with the archive’s ledger · %s · nothing was written "
+                "to disk") % fmt_duration(job.elapsed_s))
+        else:
+            # "Test archive" on somebody else's archive. It has no SHA-256 ledger, so the word
+            # "verified" is not used: what passed is 7-Zip's own test, and that is what is said.
+            # A single compressed stream (.bz2, .xz, .zst) lists no file of its own, so 7-Zip reports
+            # none: "no error in 0 files" would read as "nothing was looked at". No count is said then.
+            tested = getattr(job.result, "tested", 0)
+            self.hero.setText(self.tr("7-Zip’s test found no error") if tested < 1
+                              else self.tr("7-Zip’s test found no error in 1 file") if tested == 1
+                              else self.tr("7-Zip’s test found no error in %d files") % tested)
+            self.subline.setText(self.tr(
+                "7-Zip read every file and checked the archive’s own checksums. This archive was "
+                "not created by ExtremeCompressor, so it carries no SHA-256 ledger: nothing was "
+                "compared with saved fingerprints · %s · nothing was written to disk")
+                % fmt_duration(job.elapsed_s))
         self.hero.setProperty("tone", "ok")
         repolish(self.hero)
-        self.subline.setText(self.tr(
-            "Every file was restored to a temporary folder and its SHA-256 "
-            "compared with the archive’s ledger · %s · nothing was written "
-            "to disk") % fmt_duration(job.elapsed_s))
         self.hero.setAccessibleName(f"{self.hero.text()}. {self.subline.text()}")
         self.bars.setVisible(False)
         self._clear_breakdown()

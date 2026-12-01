@@ -9,9 +9,10 @@ scratch folder, and it briefly writes the Explorer-menu keys under the real
 It checks, in this order:
   1. ``excmp.exe`` compresses and restores a folder byte-identically (the bundled libraries work);
   2. ``ExtremeCompressor.exe`` starts, and a second launch hands its file to it and exits;
-  3. the installer installs per user with the menu task, the registered verb runs the WINDOW in the
-     install folder (not the console tool that ran ``shell install``), the uninstaller removes every
-     file and every key.
+  3. the installer installs per user with the menu task, the submenu's entries run the WINDOW in the
+     install folder (not the console tool that ran ``shell install``), ``excmp shell status`` calls the
+     menu complete, and the uninstaller removes every file and every key (the submenu on files, on
+     folders and on every archive type, the file association, and the flat verbs of older versions).
 """
 
 from __future__ import annotations
@@ -29,7 +30,21 @@ DIST = ROOT / "dist"
 APP = DIST / "ExtremeCompressor"
 APP_ID = "{7D57A03D-876B-4BF2-9569-D11D4F586D01}"
 UNINST_KEY = rf"Software\Microsoft\Windows\CurrentVersion\Uninstall\{APP_ID}_is1"
-VERB = r"Software\Classes\*\shell\ExtremeCompressor.Compress"
+CLASSES = r"Software\Classes"
+MENU = CLASSES + r"\*\shell\ExtremeCompressor"                       # the cascading entry on every file
+VERB = MENU + r"\shell\70Compress"                                   # ... and its "Compress…" entry
+ZIP_MENU = CLASSES + r"\SystemFileAssociations\.zip\shell\ExtremeCompressor"
+OLD_VERB = CLASSES + r"\*\shell\ExtremeCompressor.Compress"          # the flat verb of 0.1.5 and earlier
+
+
+def menu_keys() -> list[str]:
+    """Every key the menu may have written, this version's and the older flat one's."""
+    sys.path.insert(0, str(ROOT))
+    from excmp.shellmenu import ARCHIVE_EXTENSIONS
+    return ([MENU, OLD_VERB, CLASSES + r"\Directory\shell\ExtremeCompressor",
+             CLASSES + r"\Directory\shell\ExtremeCompressor.Compress",
+             CLASSES + r"\ExtremeCompressor.Archive", CLASSES + r"\.excmp"]
+            + [CLASSES + rf"\SystemFileAssociations\{ext}\shell\ExtremeCompressor" for ext in ARCHIVE_EXTENSIONS])
 ok = True
 
 
@@ -133,7 +148,7 @@ def installer_round_trip(work: Path) -> None:
         check("a setup program exists", False, "run packaging\\build.cmd first")
         return
     target = work / "installed"
-    if key_exists(VERB):
+    if any(key_exists(k) for k in menu_keys()):
         # The product writes these keys, and so does this test: never run over somebody's real menu
         # (the uninstall at the end would remove it).
         check("no menu before", False, "the Explorer menu is already installed here; remove it first")
@@ -156,6 +171,16 @@ def installer_round_trip(work: Path) -> None:
         cmd = value(VERB + r"\command") or ""
         check("the verb runs the window, in the install folder",
               str(target / "ExtremeCompressor.exe") in cmd and "excmp.exe" not in cmd, cmd)
+        check("the entry is a submenu (a caption, an empty SubCommands, no command of its own)",
+              value(MENU, "MUIVerb") == "ExtremeCompressor" and value(MENU, "SubCommands") == ""
+              and not key_exists(MENU + r"\command"))
+        zip_cmd = value(ZIP_MENU + r"\shell\10ExtractHere\command") or ""
+        check("an archive type has the extract entries, run by the same window",
+              str(target / "ExtremeCompressor.exe") in zip_cmd and ' extract-here "%1"' in zip_cmd, zip_cmd)
+        check("no flat verb of an older version beside it", not key_exists(OLD_VERB))
+        st = subprocess.run([str(target / "excmp.exe"), "shell", "status"], capture_output=True, text=True,
+                            timeout=120)
+        check("the installed program calls its menu complete", st.returncode == 0, st.stdout.strip())
         check("an uninstall entry exists", key_exists(UNINST_KEY))
         par2 = list(target.rglob("par2.exe"))
         check("par2.exe is bundled (recovery records work)", bool(par2))
@@ -190,10 +215,8 @@ def installer_round_trip(work: Path) -> None:
                     break
                 time.sleep(1)
     check("no file left", not target.exists() or not any(target.iterdir()))
-    check("no menu or association key left",
-          not any(key_exists(k) for k in (VERB, r"Software\Classes\Directory\shell\ExtremeCompressor.Compress",
-                                          r"Software\Classes\ExtremeCompressor.Archive",
-                                          r"Software\Classes\.excmp")))
+    left = [k for k in menu_keys() if key_exists(k)]
+    check("no menu or association key left", not left, ", ".join(left[:5]))
     check("no uninstall entry left", not key_exists(UNINST_KEY))
 
 

@@ -31,7 +31,7 @@ from typing import Callable
 from PySide6.QtCore import QObject, QThread, QTimer, Signal
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
 
-from excmp.intake import MAX_WIRE_BYTES, Intake, from_wire, parse_wire, to_wire
+from excmp.intake import COMPRESS_ACTIONS, MAX_WIRE_BYTES, Intake, from_wire, parse_wire, to_wire
 
 
 def default_name() -> str:
@@ -242,35 +242,39 @@ def acquire(server: IntakeServer, intake: Intake | None, *, deadline_s: float = 
 
 
 class IntakeBatcher(QObject):
-    """Joins ``compress`` intakes that arrive within ``window_ms`` of each other into one.
+    """Joins ``compress`` (and ``compress-here``) intakes that arrive within ``window_ms`` of each
+    other into one.
 
     Five processes deliver five paths over a few hundred milliseconds; analysing five times, each
-    run cancelling the last, helps nobody. An archive is acted on at once.
+    run cancelling the last, helps nobody - and "Compress to an .excmp here" on five files means one
+    archive of the five, not five archives. An archive verb is acted on at once: each one is its own
+    job, and the queue (one job at a time) is what puts several selected archives in order.
     """
 
     def __init__(self, handler: Callable[[Intake], None], window_ms: int = 350,
                  parent: QObject | None = None) -> None:
         super().__init__(parent)
         self._handler = handler
-        self._paths: list = []
-        self._seen: set[str] = set()
+        self._paths: dict[str, list] = {}                # action -> paths, in arrival order
+        self._seen: set[tuple[str, str]] = set()
         self._timer = QTimer(self)
         self._timer.setSingleShot(True)
         self._timer.setInterval(window_ms)
         self._timer.timeout.connect(self._flush)
 
     def push(self, intake: Intake) -> None:
-        if intake.action != "compress":
+        if intake.action not in COMPRESS_ACTIONS:
             self._handler(intake)
             return
         for path in intake.paths:
-            key = str(path).lower()
+            key = (intake.action, str(path).lower())
             if key not in self._seen:
                 self._seen.add(key)
-                self._paths.append(path)
+                self._paths.setdefault(intake.action, []).append(path)
         self._timer.start()                              # each arrival restarts the window
 
     def _flush(self) -> None:
-        paths, self._paths, self._seen = self._paths, [], set()
-        if paths:
-            self._handler(Intake("compress", tuple(paths)))
+        batches, self._paths, self._seen = self._paths, {}, set()
+        for action, paths in batches.items():
+            if paths:
+                self._handler(Intake(action, tuple(paths)))

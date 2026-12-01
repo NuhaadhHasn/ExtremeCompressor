@@ -682,18 +682,29 @@ class ExtractWorker(_EngineWorker):
         self.out_dir = job.out_path
         self.selected = list(job.selected)
         self.password = job.password
+        self.dest_mode = job.dest_mode
 
     def run(self) -> None:
         from excmp import engine
 
         self._t0 = time.monotonic()
         self.signals.started.emit(self.job_id)
-        self._note(f"restoring {self.archive.name} → {self.out_dir}")
+        if self.dest_mode == "folder":
+            self._note(f"restoring {self.archive.name} → a new folder beside it")
+        elif self.dest_mode == "here":
+            self._note(f"restoring {self.archive.name} → {self.out_dir}, or a new folder if a name there is taken")
+        else:
+            self._note(f"restoring {self.archive.name} → {self.out_dir}")
         try:
             # extract_any, not extract: G1 lets this open zip/7z/rar/iso/... too.
             # The result carries `ledger_backed` so the UI can tell the verified
             # restore from the best-effort one instead of blurring them.
-            if self.selected:
+            if self.dest_mode:
+                # An Explorer entry: the place is chosen now, when nothing else is running, and it
+                # never holds anything this restore could replace.
+                result = engine.extract_beside(self.archive, self.dest_mode, self.ctx, self.password)
+                self._note(f"restored to {result.out_dir}")
+            elif self.selected:
                 result = engine.extract_selected(
                     self.archive, self.selected, self.out_dir, self.ctx,
                     self.password)
@@ -727,14 +738,25 @@ class VerifyWorker(_EngineWorker):
 
         self._t0 = time.monotonic()
         self.signals.started.emit(self.job_id)
-        self._note(f"verifying {self.archive.name}: restoring every file to "
-                   f"temp and checking it against the manifest’s SHA-256 ledger")
         try:
-            result = engine.verify_archive(self.archive, self.ctx, self.password)
+            if engine.is_ours(self.archive):
+                self._note(f"verifying {self.archive.name}: restoring every file to "
+                           f"temp and checking it against the manifest’s SHA-256 ledger")
+            else:
+                # Not ours: no ledger to compare with. Said here and in the result, never blurred.
+                self._note(f"testing {self.archive.name} with 7-Zip: this archive was not made by "
+                           f"ExtremeCompressor, so it has no SHA-256 ledger to check against")
+            # test_any is verify_archive for one of ours, and 7-Zip's own test for anything else.
+            result = engine.test_any(self.archive, self.ctx, self.password)
         except BaseException as exc:  # noqa: BLE001
             self._fail(exc)
             return
-        self._note(f"OK: {result.verified} hash(es) matched")
+        if getattr(result, "ledger_backed", True):
+            self._note(f"OK: {result.verified} hash(es) matched")
+        else:
+            read = f"read {result.tested} file(s)" if result.tested else "read the archive"
+            self._note(f"OK: 7-Zip {read} and found no error "
+                       f"(the archive's own checksums; no SHA-256 was compared)")
         self._finish(result)
 
 
@@ -815,11 +837,14 @@ class QueueManager(QObject):
             job.orig_bytes = summary.total_bytes
         return self.add_job(job)
 
-    def add_extract(self, archive: Path, out_dir: Path, password: str | None = None) -> Job:
+    def add_extract(self, archive: Path, out_dir: Path, password: str | None = None,
+                    dest_mode: str = "") -> Job:
+        """``dest_mode`` ("here" or "folder") is for the Explorer entries: see :class:`Job`."""
         archive = Path(archive)
         job = Job(inputs=[archive], out_path=Path(out_dir), kind=JobKind.EXTRACT)
         job.orig_bytes = archive.stat().st_size if archive.exists() else 0
         job.password = password
+        job.dest_mode = dest_mode
         return self.add_job(job)
 
     def add_extract_selected(self, archive: Path, out_dir: Path,
@@ -1039,6 +1064,9 @@ class QueueManager(QObject):
         if job.kind is JobKind.COMPRESS:
             job.orig_bytes = getattr(result, "orig_bytes", job.orig_bytes)
             job.final_bytes = getattr(result, "final_bytes", 0)
+        elif job.kind is JobKind.EXTRACT and job.dest_mode and getattr(result, "out_dir", None):
+            # The place was chosen when the job ran: "Open output folder" and the history name it.
+            job.out_path = Path(result.out_dir)
         self._retire(job, JobState.DONE)
         self.jobDone.emit(job_id, result)
         self._pump()

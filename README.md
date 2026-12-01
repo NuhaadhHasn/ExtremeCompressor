@@ -308,11 +308,18 @@ python -m excmp shell uninstall    # take it away again
 Or switch it from the app: **Settings → Explorer right-click menu** (Add, Remove, or Repair when it
 starts a different copy of the program). The installer offers it as an option too.
 
-Right-click any file or folder for **Compress with ExtremeCompressor**; right-click an
-`.excmp` for **Extract here** and **Verify archive** (a double-click opens it on the Extract
-tab). Select five files and you still get **one** window: Explorer starts a process per file,
-so the first becomes the window and the others hand their paths to it. Windows 11 shows the
-entries under *Show more options* (the top-level menu needs a signed package).
+Right-click any file or folder and point at **ExtremeCompressor**: a submenu offers **Compress…** and
+**Compress to an .excmp here**. On an archive (`.excmp` and what 7-Zip opens: `.zip`, `.7z`, `.rar`, `.tar`,
+`.iso` and more) the same submenu also has **Extract here**, **Extract to a new folder**, **Extract…**,
+**Test archive** and **Open as archive**, and on an `.excmp` **Compare with a folder…**. A double-click on an
+`.excmp` opens it on the Restore tab. The entries that start at once never write over anything that is already
+there, and show their progress and result in the window. Select five archives and you still get **one**
+window and five queued jobs: Explorer starts a process per file, so the first becomes the window and the
+others hand their work to it. Windows 11 shows the entry under *Show more options* (the top-level menu needs
+a signed package).
+
+"Test archive" on an archive that is not an `.excmp` is 7-Zip's own test. Such an archive has no SHA-256
+ledger, and the result says so.
 
 What it will not do: it writes only its own registry keys under
 `HKEY_CURRENT_USER\Software\Classes`, removes only what it wrote (a value or subkey you or

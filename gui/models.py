@@ -93,6 +93,12 @@ class Job:
     # nothing writes a Job to QSettings.
     selected: list = field(default_factory=list)
     password: str | None = None
+    #: The Explorer entries that start with no destination shown: "here" (the archive's own folder,
+    #: unless a name there is taken) or "folder" (a new folder named after the archive). The place is
+    #: decided when the job RUNS (`engine.extract_beside`), so two archives selected together cannot
+    #: both pick the same free name; `out_path` is the archive's folder until then, and the real
+    #: place once the job is done. Empty: restore to `out_path`, as the Restore tab asks.
+    dest_mode: str = ""
     result: object | None = None      # CompressResult | ExtractResult
     error: str = ""
     log: list[str] = field(default_factory=list)

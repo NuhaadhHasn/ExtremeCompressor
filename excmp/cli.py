@@ -808,21 +808,46 @@ def cmd_shell(args: argparse.Namespace) -> int:
     if args.action == "install":
         shellmenu.install(associate=not args.no_associate)
         print("installed the Explorer menu for this user (no administrator needed)")
-        print("  right-click a file or folder: 'Compress with ExtremeCompressor'")
-        print("  right-click a .excmp:         'Extract here', 'Verify archive'")
-        print("  Windows 11 shows them under 'Show more options'")
+        layout = shellmenu.menu_layout()
+        print("  right-click a file or folder, then 'ExtremeCompressor':")
+        print("    " + "; ".join(layout["file or folder"]))
+        print("  on an archive (.excmp, .zip, .7z, .rar and the rest) the same entry also has:")
+        print("    " + "; ".join(layout["archive"][:-len(layout["file or folder"])]))
+        print("  and on a .excmp: Compare with a folder…")
+        print("  Windows 11 shows it under 'Show more options'")
+        return 0
+    if args.action == "repair":
+        # What the installer runs on every update: a menu that is there becomes this version's, and a
+        # user with no menu still has none.
+        done = shellmenu.repair()
+        print("brought the Explorer menu up to date" if done is not None
+              else "no Explorer menu for this user: nothing to bring up to date")
         return 0
     if args.action == "uninstall":
         removed = shellmenu.uninstall()
         print("removed the Explorer menu" if removed else "nothing to remove")
         return 0
     st = shellmenu.status()
+    legacy = list(getattr(st, "legacy", []) or [])
     if not st.installed:
-        print("not installed" + (f" (missing: {', '.join(st.missing)})" if st.found else ""))
+        if legacy:
+            print("an older version of the menu is installed (one 'Compress with ExtremeCompressor' entry): "
+                  "run 'excmp shell install' to replace it with the submenu")
+            return 2
+        if not st.found:
+            print("not installed")
+            return 1
+        shown = ", ".join(st.missing[:3]) + (f" and {len(st.missing) - 3} more" if len(st.missing) > 3 else "")
+        print(f"not installed completely: {len(st.missing)} of {len(st.missing) + len(st.found)} entries are "
+              f"missing ({shown}); run 'excmp shell install' to repair it")
         return 1
     if st.stale:
         print("installed, but the menu runs a different program than this one: "
               "run 'excmp shell install' to point it here")
+        return 2
+    if legacy:
+        print("installed, but an older version's entry is still there too: "
+              "run 'excmp shell install' to remove it")
         return 2
     print("installed")
     return 0
@@ -1040,7 +1065,9 @@ def build_parser() -> argparse.ArgumentParser:
 
     psh = sub.add_parser("shell", help="add, remove or check the Explorer right-click "
                                        "menu (Windows, per user, no administrator)")
-    psh.add_argument("action", choices=["install", "uninstall", "status"])
+    psh.add_argument("action", choices=["install", "uninstall", "status", "repair"],
+                     help="repair: bring a menu that is already there up to date, and add nothing "
+                          "when there is none (the installer runs this on an update)")
     psh.add_argument("--no-associate", action="store_true",
                      help="install: add the menu entries but do not make .excmp open "
                           "with ExtremeCompressor")

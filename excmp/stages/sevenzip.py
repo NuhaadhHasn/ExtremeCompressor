@@ -403,9 +403,9 @@ class SevenZipStage(Stage):
         run_tool(cmd, ctx, self.id, _parse_percent)
         return dst
 
-    def test(self, archive: Path, ctx: StageContext) -> None:
+    def test(self, archive: Path, ctx: StageContext, password: str | None = None) -> None:
         run_tool([self._exe(), "t", "-bsp1", "-y",
-                  f"-p{HANG_GUARD_PASSWORD}", str(archive)],
+                  f"-p{password or HANG_GUARD_PASSWORD}", str(archive)],
                  ctx, self.id, _parse_percent)
 
     # -- G2: reading somebody else's archive --------------------------------

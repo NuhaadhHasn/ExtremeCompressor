@@ -59,7 +59,8 @@ Lossy shrinking (re-encoding video or audio) is **not** available. The app has a
    trust the file, choose **More info**, then **Run anyway**.
 3. The installer works for your user only. It does not need administrator rights.
 4. On the options page you can tick:
-   - **Add "Compress with ExtremeCompressor" to the Explorer right-click menu** (ticked by default)
+   - **Add "ExtremeCompressor" (compress, extract, test) to the Explorer right-click menu** (ticked by
+     default; see [9](#9-the-explorer-right-click-menu))
    - **Create a desktop shortcut** (off by default)
 5. Finish. You can launch the app from the last page, or from the Start menu.
 
@@ -698,6 +699,7 @@ capitals do not matter). Clear the box, or press its ✕, to see them all again.
   notification: "Compression finished" with the name and "saved X (N%)". The text in Settings says it
   carries an "Open folder" button (in our test Windows warned that the button is not supported, so it may
   not show). If Windows has no notification support, a tray balloon is used instead. A finished
+  check (Verify, or "Test archive" from Explorer) says "Archive check finished". A finished
   extraction does not send a notification.
 - **Tray.** With **Minimize to the system tray while running** on: minimizing while a job runs hides the
   window to the tray (near the clock). Click the tray icon to bring the window back.
@@ -711,32 +713,64 @@ capitals do not matter). Clear the box, or press its ✕, to see them all again.
 It lets you start from Explorer without opening the app first. It is for your user only and needs no
 administrator rights.
 
-**What it adds**
+Right-click a file, a folder or an archive and point at **ExtremeCompressor**. A submenu opens. On
+**Windows 11** choose **Show more options** first: the entry is in that older menu.
 
-| Where | Entry | What happens |
-|---|---|---|
-| On any file or folder | **Compress with ExtremeCompressor** | The app opens on the Compress tab with the items added and analysed. You still choose a profile and press Compress. Select many items and right-click once: they all arrive in one window. |
-| On a `.excmp` file (double-click too) | **Extract with ExtremeCompressor** | Opens the Restore tab with the archive filled in. You press Restore. |
-| On a `.excmp` file | **Extract here** | Starts the restore at once. It goes to the suggested folder. If that would overwrite a name that already exists there, it uses a fresh folder next to the archive named `name (2)` instead. |
-| On a `.excmp` file | **Verify archive** | Starts the check at once. |
+**On any file or folder**
 
-On **Windows 11** the entries are under **Show more options**.
+| Entry | What happens |
+|---|---|
+| **Compress…** | The app opens on the Compress tab with the items added and analysed, and a profile suggested. You choose and press Compress. Select many items and right-click once: they all arrive in one window. |
+| **Compress to an .excmp here** | The app analyses the items and starts at once with the profile it suggests. The archive is named after the first item and is written beside it (`Holiday` becomes `Holiday.excmp`; if that name is taken, `Holiday (2).excmp`). It is always a plain `.excmp`: a password, a split or another format set in Advanced is not used. Several selected items become one archive: the app waits about a second and a half after the last item arrives before it starts, because Explorer hands the items over one by one. If items are already waiting on the Compress tab, the new ones are added to them and nothing starts by itself. |
+
+**On an archive** (the two entries above, and these)
+
+| Entry | What happens |
+|---|---|
+| **Extract here** | Starts at once. The files go into the folder the archive is in. If a name from the archive already exists there, nothing is replaced: everything goes into a new folder named after the archive instead. |
+| **Extract to a new folder** | Starts at once. The files go into a new folder beside the archive, named after it (`photos.zip` gives `photos`). A folder that already exists is never reused: the next free name is taken (`photos (2)`). |
+| **Extract…** | Opens the Restore tab with the archive filled in. You pick the folder and press Restore. |
+| **Test archive** | Starts a check at once. Nothing is restored to your folders. For an `.excmp` this is the full check: every file is restored to a temporary folder and compared with its saved fingerprint (SHA-256). For any other archive it is 7-Zip's own test, which reads every file and checks the archive's own checksums. Such an archive has no saved fingerprints, and the result says so: it is never called "verified". |
+| **Open as archive** | Opens the Restore tab with the archive filled in and **What's inside** open. |
+| **Compare with a folder…** | Only on `.excmp`. Opens the Restore tab and asks which folder to compare (see [5](#5-the-restore-tab)). |
+
+An "archive" here is `.excmp` and what 7-Zip opens: `.zip`, `.7z`, `.rar`, `.tar`, `.gz`, `.tgz`, `.bz2`,
+`.tbz2`, `.xz`, `.txz`, `.zst`, `.tzst`, `.lzma`, `.iso`, `.cab`, `.wim`, `.swm`, `.esd`, `.arj`, `.lzh`,
+`.lha`, `.cpio`, `.rpm`, `.deb`, `.msi`, `.vhd`, `.vhdx`, `.z` and `.dmg`. Some of these (`.rar`, `.iso` and
+others) need the full 7-Zip installed; if it is missing the app says so and nothing is wrong with your file.
+A compressed tar (`.tar.gz`, `.tgz`, `.tar.xz`, `.txz` and the like) is unpacked one layer at a time, as 7-Zip
+does it: extracting it gives the `.tar`, and extracting that gives the files.
+
+**What you see.** The entries that start at once show their work on the **Activity** tab: one row per
+archive, with its progress, and the result above the list when it ends. Select several archives and
+choose an entry once: each becomes its own row and they run one after the other. The result is always said
+in the window. No message box appears. A password-protected `.excmp` is asked for its password first, one
+archive at a time.
+
+A caption cannot show the name of the file you clicked (that needs a program loaded into Explorer, which
+this app does not do). So the entry reads "Extract to a new folder", not "Extract to photos\".
+
+**Double-click.** A double-click on a `.excmp` opens it on the Restore tab (**Extract with
+ExtremeCompressor** in the menu). `.excmp` becomes "owned" by ExtremeCompressor only if no other program
+already owns it. Other archive types keep the program you open them with: the submenu is added beside
+it, and nothing else about `.zip`, `.7z` or the rest is changed.
 
 **Add or remove it**
 
 - In the app: **Settings > Explorer right-click menu**. The button says **Add**, **Remove** or **Repair**,
   and the line under it says what is true now:
   - "Not in the Explorer menu." (button: Add)
-  - "On: right-click a file or a folder." (button: Remove)
+  - "On: right-click a file, a folder or an archive, then “ExtremeCompressor”." (button: Remove)
   - "Partly in the Explorer menu: some entries are missing." (button: Repair)
   - "On, but it starts a different copy of ExtremeCompressor." (button: Repair)
+  - "The menu from an older version is there. Repair replaces it with the submenu." (button: Repair)
 - Or from the command line: `excmp shell install`, `excmp shell uninstall`, `excmp shell status`.
 - The installer can add it for you (a tick box on the options page), and the uninstaller removes it.
 
-`.excmp` becomes "owned" by ExtremeCompressor only if no other program already owns it. Another
-program's choice is left alone.
+**After an update.** Versions up to 0.1.5 added one entry, "Compress with ExtremeCompressor". An update
+replaces it with the submenu. You do not get both.
 
-If the app is already open, a second start (from Explorer) hands its files to the open window and closes
+If the app is already open, a second start (from Explorer) hands its work to the open window and closes
 itself. You never get two windows.
 
 ---
@@ -840,9 +874,10 @@ same folder as the archive.
 1. Open **Settings**.
 2. Find **Explorer right-click menu**. The line under the title says "Not in the Explorer menu."
 3. Press **Add**.
-4. The line now says "On: right-click a file or a folder." and the button reads **Remove**.
-5. Right-click a file in Explorer. On Windows 11, choose **Show more options** first. Look for
-   **Compress with ExtremeCompressor**.
+4. The line now says "On: right-click a file, a folder or an archive, then “ExtremeCompressor”." and the
+   button reads **Remove**.
+5. Right-click a file in Explorer. On Windows 11, choose **Show more options** first. Point at
+   **ExtremeCompressor**: its submenu opens.
 
 To take it away, press **Remove** on the same row.
 
@@ -1134,9 +1169,24 @@ Prints the version, the Windows build, the cores and RAM, the free space where w
 excmp shell install [--no-associate]
 excmp shell uninstall
 excmp shell status
+excmp shell repair
 ```
 
-`status` prints "installed" (0), "not installed" (1) or a note that the menu runs a different copy (2).
+`install` writes the whole submenu, repairs one that is damaged, and replaces the single entry an older
+version added. `uninstall` removes all of it, old and new.
+
+`status` prints one of these and exits with the number shown:
+
+- "installed" (0);
+- "not installed" (1);
+- "not installed completely", with how many entries are missing (1);
+- "installed, but the menu runs a different program than this one" (2);
+- "an older version of the menu is installed" (2).
+
+For the last three, run `excmp shell install`.
+
+`repair` is what the installer runs on an update when its menu box is not ticked: it brings a menu that is
+already there up to date and adds nothing when there is none.
 See [9](#9-the-explorer-right-click-menu).
 
 ---
@@ -1239,8 +1289,8 @@ trust the file.
 
 ### 13.9 The right-click menu is missing on Windows 11
 
-Look under **Show more options**. If it is not there, open **Settings > Explorer right-click menu**. If the
-button says **Repair**, press it.
+Look under **Show more options**, then point at **ExtremeCompressor**. If it is not there, open
+**Settings > Explorer right-click menu**. If the button says **Repair**, press it.
 
 ### 13.10 I started the app a second time and nothing happened
 

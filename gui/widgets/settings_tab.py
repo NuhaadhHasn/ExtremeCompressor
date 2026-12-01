@@ -222,17 +222,17 @@ class SettingsTab(QScrollArea):
         # happened is said inline, under the button.
         self.explorer_button = QPushButton(page)
         self.explorer_button.setAccessibleDescription(self.tr(
-            "Adds or removes “Compress with ExtremeCompressor” on files and folders, and "
-            "“Extract here” and “Verify archive” on .excmp archives, in the Explorer menu."))
+            "Adds or removes the “ExtremeCompressor” entry and its submenu in the Explorer right-click "
+            "menu: compress on files and folders; extract, test and open on archives."))
         self.explorer_button.clicked.connect(self._toggle_explorer_menu)
         self.explorer_state = QLabel("", page)
         self.explorer_state.setWordWrap(True)
         self.explorer_state.setStyleSheet("font-weight: 600;")
         self.explorer_row = SettingsRow(
             self.tr("Explorer right-click menu"),
-            self.tr("“Compress with ExtremeCompressor” on files and folders; “Extract here” and "
-                    "“Verify archive” on .excmp archives. Per user: no administrator needed. "
-                    "Windows 11 shows it under “Show more options”."),
+            self.tr("One “ExtremeCompressor” entry with a submenu: compress any file or folder; extract, "
+                    "test or open an archive (.excmp, .zip, .7z, .rar and more). Per user: no "
+                    "administrator needed. Windows 11 shows it under “Show more options”."),
             self.explorer_button, page, status=self.explorer_state)
         self.explorer_row.setVisible(self._shell_supported)
         column.addWidget(self.explorer_row)
@@ -325,7 +325,12 @@ class SettingsTab(QScrollArea):
             self._set_explorer_button(self.tr("Add"))
             self.explorer_state.setText(message or self.tr("Could not read the menu: %s") % exc)
             return
-        if not st.installed and st.found:
+        if getattr(st, "legacy", None):
+            # The single "Compress with ExtremeCompressor" entry of 0.1.5 and earlier is still there (the
+            # menu was added by hand and the app updated since). Repair replaces it; nothing is duplicated.
+            self._set_explorer_button(self.tr("Repair"))
+            state = self.tr("The menu from an older version is there. Repair replaces it with the submenu.")
+        elif not st.installed and st.found:
             # An install that failed part-way leaves some entries live: not "absent", and Add finishes it.
             self._set_explorer_button(self.tr("Repair"))
             state = self.tr("Partly in the Explorer menu: some entries are missing.")
@@ -337,13 +342,13 @@ class SettingsTab(QScrollArea):
             state = self.tr("On, but it starts a different copy of ExtremeCompressor.")
         else:
             self._set_explorer_button(self.tr("Remove"))
-            state = self.tr("On: right-click a file or a folder.")
+            state = self.tr("On: right-click a file, a folder or an archive, then “ExtremeCompressor”.")
         self.explorer_state.setText(message or state)
 
     def _toggle_explorer_menu(self) -> None:
         try:
             st = self._shell.status()
-            if st.installed and not st.stale:
+            if st.installed and not st.stale and not getattr(st, "legacy", None):
                 self._shell.uninstall()
             else:
                 self._shell.install()

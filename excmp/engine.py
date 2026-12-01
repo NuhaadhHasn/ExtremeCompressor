@@ -798,6 +798,12 @@ class VerifyResult:
     source_missing: list[str] = field(default_factory=list)
     #: Present in the source and never in the archive. News, not corruption.
     source_extra: list[str] = field(default_factory=list)
+    #: False for an archive we did not create (:func:`test_any`): it has no SHA-256 ledger, so
+    #: ``verified`` is 0 because there was nothing to compare with, and what passed is 7-Zip's own
+    #: test of the archive's checksums. A surface must not word the two the same way.
+    ledger_backed: bool = True
+    #: Files 7-Zip's test read, for an archive with no ledger. 0 for one of ours.
+    tested: int = 0
 
 
 def _collect(inputs: list[Path]) -> tuple[list[FileInfo], dict[Path, str],
@@ -1806,12 +1812,17 @@ def extract_any(archive: Path, out_dir: Path, ctx: StageContext,
 
 def _extract_foreign(archive: Path, out_dir: Path, ctx: StageContext,
                      password: str | None = None,
-                     include: list[str] | None = None) -> ExtractResult:
+                     include: list[str] | None = None,
+                     count_under: list[str] | None = None) -> ExtractResult:
     """Hand it to 7-Zip, then count what landed.
 
     No ledger exists, so there is nothing to verify and we say so. The count
     comes from walking the output rather than parsing 7-Zip's chatter: the
     number of files on disk is a fact, and its stdout format is not a contract.
+
+    ``count_under`` names the archive's top-level entries when ``out_dir`` is a folder
+    that already holds other things ("Extract here"): only those are walked, or the
+    count would be every file in the person's Downloads folder.
     """
     t0 = time.monotonic()
     out_dir = Path(out_dir)
@@ -1833,7 +1844,13 @@ def _extract_foreign(archive: Path, out_dir: Path, ctx: StageContext,
                 + (" with the password supplied" if password
                    else " without a password")) from exc
         raise
-    restored = sum(1 for p in out_dir.rglob("*") if p.is_file())
+    if count_under is None:
+        restored = sum(1 for p in out_dir.rglob("*") if p.is_file())
+    else:
+        restored = 0
+        for top in count_under:
+            landed = out_dir / top
+            restored += 1 if landed.is_file() else sum(1 for p in landed.rglob("*") if p.is_file())
     return ExtractResult(
         out_dir=out_dir,
         files_restored=restored,
@@ -1841,6 +1858,192 @@ def _extract_foreign(archive: Path, out_dir: Path, ctx: StageContext,
         elapsed_s=time.monotonic() - t0,
         ledger_backed=False,
     )
+
+
+# -- the Explorer verbs: "Extract here", "Extract to a new folder", "Test archive" ------------
+#
+# These start with no question asked and no destination shown, so each decides where to write
+# at the moment it RUNS (jobs run one at a time, so the second of two archives selected
+# together sees what the first one made), and none of them ever writes over something that
+# is already there.
+
+_TAR_PAIRS = (".tar.gz", ".tar.bz2", ".tar.xz", ".tar.zst", ".tar.lzma", ".tar.z")
+_NOT_IN_A_NAME = frozenset('<>:"/\\|?*')
+_DEVICE_NAMES = frozenset(["CON", "PRN", "AUX", "NUL"] + [f"COM{d}" for d in "0123456789"]
+                          + [f"LPT{d}" for d in "0123456789"])
+
+
+def folder_name_for(archive: Path) -> str:
+    """The name of the folder an archive is unpacked into: its own name without the archive
+    extension (``a.zip`` and ``a.tar.gz`` give ``a``; ``big.excmp.001`` gives ``big``).
+
+    One plain name, never a path: the archive's name is whatever somebody called a file, and a
+    name such as ``..zip`` must not become ``.`` (the folder itself) or ``..`` (its parent). What
+    cannot be a folder name on Windows - nothing left, dots only, a device name such as ``CON``,
+    a trailing dot or space - gives ``extracted <name>`` instead.
+    """
+    name = Path(archive).name
+    base = name
+    if len(base) > 4 and base[-4] == "." and base[-3:].isdigit():      # one part of a split archive
+        base = base[:-4]
+    lowered = base.lower()
+    pair = next((t for t in _TAR_PAIRS if lowered.endswith(t)), None)
+    if pair is not None:
+        base = base[:-len(pair)]
+    else:
+        stem, dot, _ext = base.rpartition(".")
+        if dot and stem:
+            base = stem
+
+    def usable(text: str) -> str:
+        text = "".join(c for c in text if ord(c) >= 32 and c not in _NOT_IN_A_NAME)
+        return text.strip(" .")[:200].rstrip(" .")
+
+    cleaned = usable(base)
+    if cleaned != base or not cleaned or cleaned.split(".")[0].strip().upper() in _DEVICE_NAMES:
+        cleaned = ("extracted " + usable(name)).rstrip(" .")
+    return cleaned
+
+
+def _claim_new_folder(archive: Path) -> Path:
+    """Make, and return, a folder beside ``archive`` that did not exist a moment ago: ``name``,
+    else ``name (2)``, ``name (3)``... ``mkdir`` without ``exist_ok`` is the claim, so neither a
+    folder nor a file of that name is ever reused, whoever else is writing here."""
+    base = folder_name_for(archive)
+    for n in range(1, 10_000):
+        candidate = archive.parent / (base if n == 1 else f"{base} ({n})")
+        try:
+            candidate.mkdir()
+            return candidate
+        except FileExistsError:
+            continue
+        except OSError as exc:
+            raise ContainerError(
+                f"could not make a folder for {archive.name} beside it ({exc.strerror or exc}). "
+                f"Use Extract… and choose another place") from exc
+    raise ContainerError(f"too many folders named like {base} beside {archive.name}")
+
+
+def _plain_top_names(names) -> set[str] | None:
+    """The top-level names a set of archive entries lands in, or ``None`` when any entry is not a
+    plain relative path (an empty or dot component, ``..``, a drive or stream colon, a leading
+    slash). ``None`` means "do not unpack this into a folder that holds other things"."""
+    tops: set[str] = set()
+    for raw in names:
+        parts = str(raw).replace("\\", "/").split("/")
+        if parts and parts[-1] == "":                 # a folder entry written with a trailing slash
+            parts = parts[:-1]
+        if not parts:
+            return None
+        for part in parts:
+            if (part in ("", ".", "..") or part != part.strip(" ") or part.endswith(".")
+                    or any(ord(c) < 32 or c in _NOT_IN_A_NAME for c in part)):
+                return None
+        tops.add(parts[0])
+    return tops or None
+
+
+def extract_beside(archive: Path, mode: str, ctx: StageContext,
+                   password: str | None = None,
+                   keyfile: Path | None = None) -> ExtractResult:
+    """Unpack ``archive`` next to itself, never over anything. ``result.out_dir`` says where.
+
+    ``mode="folder"``: into a new folder named after the archive (:func:`folder_name_for`).
+
+    ``mode="here"``: straight into the archive's own folder, but only when every top-level name
+    in the archive is free there. If one is taken (a file the person edited since), if the
+    archive cannot be listed, or if any entry is not a plain relative path, it goes to a new
+    folder instead. One right-click once put an edited ``a.txt`` back to its archived text (the I5
+    review); this is the rule that came out of it, now applied to every archive type.
+
+    Ours is restored with every file checked against its SHA-256; anybody else's is handed to
+    7-Zip and ``ledger_backed`` is False, as in :func:`extract_any`.
+    """
+    if mode not in ("here", "folder"):
+        raise ValueError(f"unknown mode {mode!r}")
+    archive = Path(archive)
+    parent = archive.parent
+    with opened_for_reading(archive, ctx, password, keyfile) as opened:
+        ours = is_excmp(opened)
+        tops: set[str] | None = None
+        if mode == "here":
+            try:
+                listing = list_archive(opened) if ours else _list_foreign(opened, ctx, password)
+                if not listing.truncated:
+                    tops = _plain_top_names(e.name for e in listing.entries)
+            except EncryptedArchiveError:
+                raise
+            except Exception:                                    # noqa: BLE001 (unlistable: the safe branch)
+                tops = None
+            if tops is not None and any(os.path.lexists(parent / top) for top in tops):
+                tops = None
+        made = None if tops is not None else _claim_new_folder(archive)
+        out_dir = parent if made is None else made
+        try:
+            if ours:
+                return extract(opened, out_dir, ctx)
+            return _extract_foreign(opened, out_dir, ctx, password,
+                                    count_under=sorted(tops) if made is None else None)
+        except BaseException:
+            if made is not None:
+                try:
+                    made.rmdir()               # only if nothing was put in it: rmdir refuses otherwise
+                except OSError:
+                    pass
+            raise
+
+
+def is_ours(archive: Path) -> bool:
+    """Is this an ExtremeCompressor archive, in any of the shapes one reaches a reader in: the plain
+    container, a password-protected one (ciphertext, not a zip), or the first part of a split one
+    (``name.excmp.001`` with our ``.volumes.sha256`` beside it)?"""
+    from .crypto import is_encrypted
+    from .volumes import is_first_part, sidecar_for
+
+    archive = Path(archive)
+    if not archive.is_file():
+        return False
+    if is_encrypted(archive) or is_excmp(archive):
+        return True
+    return is_first_part(archive) and sidecar_for(archive).is_file()
+
+
+def test_any(archive: Path, ctx: StageContext, password: str | None = None, *,
+             keyfile: Path | None = None) -> VerifyResult:
+    """Check an archive without restoring it anywhere. Raises if it does not pass.
+
+    For one of ours this IS :func:`verify_archive`: every file restored to a temporary folder and
+    compared with its saved SHA-256. For anybody else's there is no ledger, so the most that can be
+    done is 7-Zip's own test (it reads every file and checks the archive's own checksums, usually a
+    CRC-32), and the result says so: ``ledger_backed`` is False and ``verified`` is 0.
+    """
+    archive = Path(archive)
+    if is_ours(archive):
+        return verify_archive(archive, ctx, password, keyfile=keyfile)
+    return _test_foreign(archive, ctx, password)
+
+
+test_any.__test__ = False            # a public verb named like one of pytest's, not a test
+
+
+def _test_foreign(archive: Path, ctx: StageContext, password: str | None = None) -> VerifyResult:
+    t0 = time.monotonic()
+    if not archive.is_file():
+        raise ContainerError(f"{archive} does not exist")
+    listing = _list_foreign(archive, ctx, password)      # says "not an archive" / "needs the full 7-Zip" in our words
+    ctx.log_cb("sevenzip", f"testing {archive.name} with 7-Zip - this archive has no SHA-256 ledger, so this "
+                           f"checks the archive's own checksums, not saved fingerprints")
+    try:
+        SevenZipStage().test(archive, ctx, password=password)
+    except StageError as exc:
+        if classify_failure(str(exc)) == "encrypted":
+            raise EncryptedArchiveError(
+                f"{archive.name} is encrypted and cannot be tested"
+                + (" with the password supplied" if password else " without a password")) from exc
+        raise ContainerError(f"{archive.name} did not pass 7-Zip's test: {exc}") from exc
+    return VerifyResult(archive=archive, ok=True, files_restored=0, verified=0,
+                        elapsed_s=time.monotonic() - t0, ledger_backed=False,
+                        tested=listing.file_count)
 
 
 @dataclass

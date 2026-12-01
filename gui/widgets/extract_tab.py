@@ -22,7 +22,7 @@ import threading
 import time
 from pathlib import Path
 
-from PySide6.QtCore import QMimeData, QSize, Qt, QUrl, Signal
+from PySide6.QtCore import QMimeData, QSize, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import QDragEnterEvent, QDropEvent
 from PySide6.QtWidgets import (QAbstractItemView, QApplication, QFileDialog, QFrame, QGridLayout,
                                QHBoxLayout, QHeaderView, QLabel, QLineEdit, QProgressBar,
@@ -471,6 +471,19 @@ class ExtractTab(QWidget):
             return False
         self._emit_verify()
         return True
+
+    def request_compare(self) -> bool:
+        """The Explorer entry "Compare with a folder…": ask which folder, as the button does. False
+        when the button would be off (not one of ours) or a comparison is already running. The
+        question opens after this returns, so the caller is never held inside a folder picker."""
+        if self._compare_worker is not None or not self.compare_button.isEnabled():
+            return False
+        QTimer.singleShot(0, self._ask_compare_folder)
+        return True
+
+    def _ask_compare_folder(self) -> None:
+        if self._compare_worker is None and self.compare_button.isEnabled():
+            self._compare_clicked()
 
     # -- validation --------------------------------------------------------
     def _revalidate(self) -> None:
@@ -1372,35 +1385,6 @@ class ExtractTab(QWidget):
             return archive.parent
         return archive.with_suffix("")
 
-    @staticmethod
-    def safe_here_destination(archive: Path) -> Path:
-        """Where "Extract here" (the Explorer verb) may write WITHOUT replacing anything.
-
-        The Extract button shows its destination before the click, so a user who sees that it
-        is their Downloads folder, with their edited copy of a file in it, can choose. The verb
-        shows nothing: one right-click went straight to ``extract`` and put an edited ``a.txt``
-        back to its archived text (found by the I5 review). So the suggested destination is used
-        only if none of the archive's top-level names exists in it already; otherwise the
-        restore goes to a fresh folder named after the archive, ``name (2)``, ``name (3)``...
-        An archive that cannot be listed gets a fresh folder too.
-        """
-        from excmp.engine import list_archive
-
-        dest = ExtractTab._suggest_destination(archive)
-        try:
-            tops = {e.name.replace("\\", "/").split("/", 1)[0]
-                    for e in list_archive(archive).entries}
-        except Exception:                                    # noqa: BLE001
-            tops = set()
-        if tops and not any((dest / t).exists() for t in tops):
-            return dest
-        base = archive.with_suffix("")
-        candidate, n = base, 2
-        while candidate.exists():
-            candidate = base.with_name(f"{base.name} ({n})")
-            n += 1
-        return candidate
-
     # -- progress reporting ------------------------------------------------
     def set_running(self, percent: float, eta: float | None) -> None:
         self.progress.setVisible(True)
@@ -1408,15 +1392,22 @@ class ExtractTab(QWidget):
         self.start_button.setEnabled(False)
         self.status.setText(self.tr("Restoring… %s") % fmt_eta(eta))
 
-    def set_finished(self, restored: int, verified: int) -> None:
+    def set_finished(self, restored: int, verified: int, ledger_backed: bool = True) -> None:
         self.progress.setVisible(True)
         self.progress.setValue(100)
         # Deliberately not _revalidate(): it would overwrite the outcome with
         # the archive's file size. Only the button state needs restoring.
         self.start_button.setEnabled(True)
-        self.status.setText(self.tr(
-            "Restored %d file(s); %d hash(es) verified byte-identical.")
-            % (restored, verified))
+        if ledger_backed:
+            self.status.setText(self.tr(
+                "Restored %d file(s); %d hash(es) verified byte-identical.")
+                % (restored, verified))
+        else:
+            # Somebody else's archive: "0 hash(es) verified byte-identical" would read as a check
+            # that was made and passed. There was nothing to check against, and that is what is said.
+            self.status.setText(self.tr(
+                "Restored %d file(s). This archive carries no saved fingerprints, so nothing could "
+                "be checked.") % restored)
 
     def set_failed(self, message: str) -> None:
         self.progress.setVisible(False)

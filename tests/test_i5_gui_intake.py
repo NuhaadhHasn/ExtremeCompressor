@@ -372,14 +372,20 @@ def test_extract_opens_the_archive_with_its_own_destination(qtbot, win, tmp_path
     assert win.extract_tab.dest_edit.text() == str(tmp_path / "two")
 
 
-def test_extract_here_starts_the_restore_through_the_same_door_as_the_button(qtbot, win, tmp_path):
+def test_extract_here_becomes_a_queue_job_that_picks_its_place_when_it_runs(qtbot, win, tmp_path):
+    """It used to go through the Restore tab's button with a destination chosen on the spot. Since the
+    submenu, several archives can arrive together, so it is a queue job and ``engine.extract_beside``
+    picks the place when the job runs (tests/test_explorer_verbs_engine.py)."""
     archive = tmp_path / "a.excmp"
     archive.write_bytes(b"x")
     seen = []
     win.extract_tab.extractRequested.connect(lambda a, d: seen.append((Path(a), Path(d))))
-    win.queue.add_extract = lambda a, d: None                       # no real job
+    win.queue.pause()                                               # queued, not run
     win.handle_intake(I.Intake("extract-here", (archive,)))
-    assert seen == [(archive, tmp_path / "a")]
+    (job,) = win.queue.jobs
+    assert (job.inputs, job.out_path, job.dest_mode) == ([archive], tmp_path, "here")
+    assert seen == [] and not (tmp_path / "a").exists()
+    win.queue.shutdown()
 
 
 def test_extract_without_here_only_opens_the_tab(qtbot, win, tmp_path):
@@ -392,12 +398,13 @@ def test_extract_without_here_only_opens_the_tab(qtbot, win, tmp_path):
 
 
 def test_verify_asks_for_the_restore_check(qtbot, win, tmp_path):
-    archive = _make_archive(tmp_path)          # a real one: the Verify button refuses a fake
-    seen = []
-    win.extract_tab.verifyRequested.connect(lambda a: seen.append(Path(a)))
-    win.start_verification = lambda a: None
+    """``verify`` is what a menu installed before the submenu still sends; it is ``test`` now."""
+    archive = _make_archive(tmp_path)
+    win.queue.pause()
     win.handle_intake(I.Intake("verify", (archive,)))
-    assert seen == [archive]
+    (job,) = win.queue.jobs
+    assert job.kind.value == "verify" and job.inputs == [archive]
+    win.queue.shutdown()
 
 
 def test_a_folder_is_not_an_archive(qtbot, win, tmp_path):
@@ -482,6 +489,13 @@ def _extract_requests(win):
     return seen
 
 
+def _run_here(qtbot, win, archive):
+    """Send "Extract here" and let the real job run. Returns the finished job."""
+    win.handle_intake(I.Intake("extract-here", (archive,)))
+    qtbot.waitUntil(lambda: bool(win.queue.jobs) and win.queue.jobs[-1].state.is_terminal, timeout=120_000)
+    return win.queue.jobs[-1]
+
+
 def test_extract_here_never_overwrites_a_file_that_is_already_there(qtbot, win, tmp_path):
     """Review: one right-click on a downloaded archive put the user's edited a.txt back to its
     archived text - no prompt, no visible destination. Now a collision means a fresh folder."""
@@ -489,19 +503,19 @@ def test_extract_here_never_overwrites_a_file_that_is_already_there(qtbot, win, 
     mine = archive.parent / "proj" / "a.txt"
     mine.parent.mkdir()
     mine.write_text("USER EDIT")
-    seen = _extract_requests(win)
-    win.handle_intake(I.Intake("extract-here", (archive,)))
-    assert len(seen) == 1
-    _, dest = seen[0]
-    assert dest != archive.parent and not (dest / "proj" / "a.txt").exists()
+    job = _run_here(qtbot, win, archive)
+    assert job.state.value == "done", job.error
+    dest = job.out_path
+    assert dest != archive.parent and (dest / "proj" / "a.txt").read_text() == "hello"
     assert mine.read_text() == "USER EDIT"
 
 
 def test_extract_here_uses_the_archives_own_folder_when_nothing_would_collide(qtbot, win, tmp_path):
     archive = _make_archive(tmp_path)
-    seen = _extract_requests(win)
-    win.handle_intake(I.Intake("extract-here", (archive,)))
-    assert seen == [(archive, archive.parent)]
+    job = _run_here(qtbot, win, archive)
+    assert job.state.value == "done", job.error
+    assert job.out_path == archive.parent
+    assert (archive.parent / "proj" / "a.txt").read_text() == "hello"
 
 
 def test_extract_here_takes_the_next_free_folder_name(qtbot, win, tmp_path):
@@ -510,32 +524,41 @@ def test_extract_here_takes_the_next_free_folder_name(qtbot, win, tmp_path):
     (archive.parent / "proj" / "a.txt").write_text("x")
     (archive.parent / "one").mkdir()
     (archive.parent / "one (2)").mkdir()
-    seen = _extract_requests(win)
-    win.handle_intake(I.Intake("extract-here", (archive,)))
-    assert seen[0][1] == archive.parent / "one (3)"
+    job = _run_here(qtbot, win, archive)
+    assert job.state.value == "done", job.error
+    assert job.out_path == archive.parent / "one (3)"
+    assert list((archive.parent / "one").iterdir()) == [] and list((archive.parent / "one (2)").iterdir()) == []
 
 
 def test_extract_here_on_an_unreadable_archive_still_does_not_write_into_the_folder(qtbot, win, tmp_path):
-    junk = tmp_path / "junk.excmp"
+    junk = tmp_path / "dl" / "junk.excmp"
+    junk.parent.mkdir()
     junk.write_bytes(b"not an archive")
-    (tmp_path / "junk").mkdir()
-    seen = _extract_requests(win)
-    win.handle_intake(I.Intake("extract-here", (junk,)))
-    assert all(dest != tmp_path for _, dest in seen)
+    (junk.parent / "junk").mkdir()
+    job = _run_here(qtbot, win, junk)
+    assert job.state.value == "failed"
+    assert sorted(p.name for p in junk.parent.iterdir()) == ["junk", "junk.excmp"]     # no "junk (2)" left either
+    assert list((junk.parent / "junk").iterdir()) == []
 
 
-def test_verify_asks_the_button_s_question_first(qtbot, win, tmp_path):
-    """The Verify button is off for an archive with no SHA-256 ledger; the verb must not be able
-    to queue a job the button would refuse."""
+def test_verify_on_an_archive_with_no_ledger_is_a_test_not_a_refusal(qtbot, win, tmp_path):
+    """The Verify BUTTON is still off for an archive with no SHA-256 ledger. The menu's "Test archive"
+    used to be refused for the same reason; it now runs 7-Zip's own test, which is said as exactly
+    that (tests/test_explorer_verbs_gui.py), and it never goes through the button's signal."""
     import zipfile
     foreign = tmp_path / "x.zip"
     with zipfile.ZipFile(foreign, "w") as z:
         z.writestr("a.txt", "x")
     seen = []
     win.extract_tab.verifyRequested.connect(lambda a: seen.append(a))
+    win.queue.pause()
     win.handle_intake(I.Intake("verify", (foreign,)))
     assert seen == []
-    assert "verif" in win.banner._text.text().lower()
+    (job,) = win.queue.jobs
+    assert job.kind.value == "verify" and job.inputs == [foreign]
+    win.extract_tab.set_archive(foreign)
+    assert not win.extract_tab.verify_button.isEnabled()
+    win.queue.shutdown()
 
 
 def test_extract_here_asks_the_buttons_question_first(qtbot, win, tmp_path):

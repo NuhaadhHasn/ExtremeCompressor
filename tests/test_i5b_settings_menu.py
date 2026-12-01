@@ -23,21 +23,23 @@ from gui.widgets.settings_tab import SettingsTab                      # noqa: E4
 class FakeShell:
     """Records what the tab asks for; holds the 'registry' state in a dict."""
 
-    def __init__(self, installed=False, stale=False, fail=None, partial=False):
+    def __init__(self, installed=False, stale=False, fail=None, partial=False, legacy=False):
         self.installed, self.stale, self.fail = installed, stale, fail
         self.partial = partial
+        self.legacy = legacy
         self.calls = []
 
     def status(self):
         return Status(installed=self.installed, stale=self.stale and self.installed,
                       missing=[] if self.installed else ["x"],
-                      found=["k"] if (self.installed or self.partial) else [])
+                      found=["k"] if (self.installed or self.partial) else [],
+                      legacy=[r"*\shell\ExtremeCompressor.Compress"] if self.legacy else [])
 
     def install(self, *a, **k):
         self.calls.append("install")
         if self.fail:
             raise self.fail
-        self.installed, self.stale, self.partial = True, False, False
+        self.installed, self.stale, self.partial, self.legacy = True, False, False, False
         return ["k"]
 
     def uninstall(self, *a, **k):
@@ -159,3 +161,45 @@ def test_a_screen_reader_hears_what_the_button_does(qtbot, shell):
     name = tab.explorer_button.accessibleName()
     assert tab.explorer_button.text() in name
     assert "Explorer" in name
+
+
+# -- the submenu (one cascading "ExtremeCompressor" entry) -------------------------------------
+
+def test_the_row_says_it_is_one_entry_with_a_submenu_and_what_is_in_it(qtbot):
+    tab = _tab(qtbot, FakeShell())
+    said = tab.explorer_row.title + " " + tab.explorer_row.description
+    assert tab.explorer_button.accessibleDescription() == tab.explorer_row.description
+    assert "ExtremeCompressor" in said and "submenu" in said
+    for word in ("compress", "extract", "test", ".zip", "Show more options", "no administrator"):
+        assert word in said, word
+    assert "Compress with ExtremeCompressor" not in said          # the flat entry is gone
+
+
+def test_the_on_state_says_where_to_look(qtbot):
+    tab = _tab(qtbot, FakeShell(installed=True))
+    assert "archive" in tab.explorer_state.text() and "ExtremeCompressor" in tab.explorer_state.text()
+
+
+@pytest.mark.parametrize("installed", [False, True])
+def test_the_old_flat_menu_is_offered_a_repair_not_a_remove(qtbot, installed):
+    """Added from this row in 0.1.5, then the app was updated: the old single entry is still there.
+    Remove would be the wrong offer, and Add would hide that something is already in the menu."""
+    shell = FakeShell(installed=installed, partial=True, legacy=True)
+    tab = _tab(qtbot, shell)
+    assert tab.explorer_button.text() == "Repair"
+    assert "older version" in tab.explorer_state.text()
+    tab.explorer_button.click()
+    assert shell.calls == ["install"]
+    assert tab.explorer_button.text() == "Remove"
+
+
+def test_a_backend_that_knows_nothing_of_old_menus_still_works(qtbot):
+    """A status object without ``legacy`` (another backend, an older stub) is read as "none"."""
+    class Bare:
+        installed, stale, missing, found = True, False, [], ["k"]
+
+    class Shell(FakeShell):
+        def status(self):
+            return Bare()
+    tab = _tab(qtbot, Shell())
+    assert tab.explorer_button.text() == "Remove"

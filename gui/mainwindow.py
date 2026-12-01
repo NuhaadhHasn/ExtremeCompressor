@@ -209,6 +209,20 @@ class MainWindow(QMainWindow):
         # Set by the banner's "Close anyway": the second closeEvent must not
         # ask the same question again.
         self._force_close = False
+        # The Explorer submenu. "Compress to an .excmp here" starts by itself once the analysis has
+        # suggested a profile; a password-protected archive sent by "Extract here" and friends waits
+        # for its password, one question at a time, with the rest lined up behind it.
+        self._quick_start = False
+        # Explorer starts one process per selected item and they do not all arrive in the same
+        # instant. The quick compression waits until no new item has come for this long, so six
+        # selected files become one archive and not "the first two" and "the other four".
+        self.quick_quiet_ms = 1500
+        self._quick_timer = QTimer(self)
+        self._quick_timer.setSingleShot(True)
+        self._quick_timer.timeout.connect(self._maybe_start_quick)
+        self._analyses_out = 0               # analysis workers started and not yet heard from
+        self._verb_mode: tuple[Path, str] | None = None
+        self._locked_waiting: list[tuple[str, Path]] = []
 
         self._taskbar: TaskbarProgress | None = None
         self._notifier = Notifier()
@@ -756,6 +770,7 @@ class MainWindow(QMainWindow):
         self.extract_tab.passwordRequired.connect(self._ask_archive_password)
         self.extract_tab.extractSelectedRequested.connect(
             self._start_selected_extract)
+        self.banner.dismissed.connect(self._password_question_closed)
 
         # (Ctrl+O belongs to the "Add files…" action above. A second QShortcut for the standard Open key made
         # the key ambiguous, and Qt fires neither of two claimants: tests/test_shortcuts_unique.py.)
@@ -783,6 +798,10 @@ class MainWindow(QMainWindow):
     # -- intake ------------------------------------------------------------
     def add_paths(self, paths: list[Path]) -> None:
         """Append dropped/picked paths and (re)run the analysis."""
+        # A drop or a pick joins what "Compress to an .excmp here" was about to start: the person is
+        # now choosing, so nothing starts by itself. (`_quick_compress` sets the flag again after.)
+        self._quick_start = False
+        self._quick_timer.stop()
         known = {str(p).lower() for p in self._pending}
         for path in paths:
             if str(path).lower() not in known:
@@ -797,6 +816,7 @@ class MainWindow(QMainWindow):
         self._analysis_notes.clear()
         worker = AnalysisWorker(list(self._pending), self.presets.current_profile(),
                                 self.tools, self._analysis_signals)
+        self._analyses_out += 1
         self._analysis_pool.start(worker)
 
     def handle_intake(self, intake: Intake) -> None:
@@ -804,8 +824,13 @@ class MainWindow(QMainWindow):
 
         Files named but gone are *said*, not skipped: a menu click that does nothing looks like
         a broken menu. An archive path that is a folder is refused for the same reason it
-        would be on the Extract tab. ``extract-here`` and ``verify`` go through the signals the
-        buttons emit, so they get the checks the buttons get.
+        would be on the Extract tab.
+
+        The entries that ask nothing (``extract-here``, ``extract-to-folder``, ``test``) become
+        queue jobs at once and the Activity tab shows them: Explorer starts one process per
+        selected archive, each hands its archive over, and the queue runs them one at a time.
+        Where each restore goes is decided when its job runs (``engine.extract_beside``), never
+        here, so two archives cannot both be promised the same free folder.
         """
         found = [p for p in intake.paths if p.exists()]
         gone = [p for p in intake.paths if not p.exists()]
@@ -816,32 +841,146 @@ class MainWindow(QMainWindow):
         self._bring_to_front()
         if not found:
             return
-        if intake.action == "compress":
+        # "verify" is what a menu installed before the submenu still sends for "Verify archive".
+        action = "test" if intake.action == "verify" else intake.action
+        if action == "compress":
             self.tabs.setCurrentWidget(self._scroll)
             self.add_paths(found)
+            return
+        if action == "compress-here":
+            self._quick_compress(found)
             return
         archive = found[0]
         if not archive.is_file():
             self.banner.show_message(self.tr("%s is a folder, not an archive.") % archive.name,
                                      tone="warn")
             return
+        if action in ("extract-here", "extract-to-folder", "test"):
+            self._start_from_explorer(action, archive)
+            return
         tab = self.extract_tab
         tab.dest_edit.setText("")           # set_archive suggests one only for an empty field
         tab.set_archive(archive)
         self.tabs.setCurrentWidget(tab)
-        if intake.action == "extract-here":
-            # No destination is shown before this runs, so it never goes anywhere it could
-            # replace something (see ExtractTab.safe_here_destination).
-            tab.dest_edit.setText(str(tab.safe_here_destination(archive)))
-            if not tab.request_extract():
+        if action == "open":
+            # "Open as archive": the Restore tab with "What's inside" showing.
+            if tab.contents_toggle.isEnabled():
+                tab.contents_toggle.setChecked(True)
+            else:
                 self.banner.show_message(
-                    self.tr("%s cannot be extracted from here.") % archive.name, tone="warn")
-        elif intake.action == "verify":
-            if not tab.request_verify():
+                    self.tr("%s is password-protected, so its contents cannot be listed here. "
+                            "Restore or verify it and you will be asked for the password.")
+                    % archive.name, tone="info")
+        elif action == "compare":
+            if not tab.request_compare():
                 self.banner.show_message(
-                    self.tr("%s cannot be verified: only ExtremeCompressor archives carry the "
-                            "SHA-256 ledger a verification compares against.") % archive.name,
-                    tone="warn")
+                    self.tr("%s cannot be compared with a folder: only ExtremeCompressor archives "
+                            "carry the saved fingerprints a comparison checks against.")
+                    % archive.name, tone="warn")
+
+    def _start_from_explorer(self, action: str, archive: Path) -> None:
+        """Start "Extract here", "Extract to a new folder" or "Test archive": a queue job, now.
+
+        A password-protected archive of ours cannot start without its password, so it goes through
+        the Restore tab, which asks in the banner and starts the job when the answer arrives. One
+        question at a time: a second protected archive waits for the first one's answer.
+        """
+        from excmp.crypto import is_encrypted
+
+        mode = {"extract-here": "here", "extract-to-folder": "folder"}.get(action, "")
+        try:
+            locked = is_encrypted(archive)
+        except OSError:
+            locked = False                   # unreadable: the job will say why, in the queue
+        if not locked:
+            self.queue.temp_dir = self.effective_temp()
+            if mode:
+                self.queue.add_extract(archive, archive.parent, dest_mode=mode)
+            else:
+                self.queue.add_verify(archive)
+            self.tabs.setCurrentIndex(self._activity_index)
+            return
+        if self.banner.has_secret_field():
+            self._locked_waiting.append((action, archive))
+            return
+        tab = self.extract_tab
+        tab.dest_edit.setText("")
+        tab.set_archive(archive)
+        self.tabs.setCurrentWidget(tab)
+        if mode:
+            tab.dest_edit.setText(str(archive.parent))
+            self._verb_mode = (archive, mode)
+            tab.request_extract()
+        else:
+            tab.request_verify()
+
+    def _next_locked(self) -> None:
+        """Ask for the next waiting archive's password, once nothing else is being asked."""
+        while self._locked_waiting and not self.banner.has_secret_field():
+            action, archive = self._locked_waiting.pop(0)
+            if archive.is_file():
+                self._start_from_explorer(action, archive)
+
+    def _password_question_closed(self) -> None:
+        """The banner was closed without an answer: that archive is left alone, the next is asked."""
+        self._verb_mode = None
+        QTimer.singleShot(0, self._next_locked)
+
+    # -- "Compress to an .excmp here" ---------------------------------------------------------
+    def _quick_compress(self, paths: list[Path]) -> None:
+        """Analyse, then start with the suggested profile: ``<first name>.excmp`` beside the first
+        item, with none of Advanced's one-off settings (no password, no split, always .excmp).
+
+        Only when the Compress tab is empty. If something is already waiting there, the person is
+        in the middle of choosing: these join the list and nothing starts by itself.
+        """
+        self.tabs.setCurrentWidget(self._scroll)
+        if self._pending and not self._quick_start:
+            self.add_paths(paths)
+            self.banner.show_message(
+                self.tr("Added to the items already waiting on the Compress tab. Nothing was started: "
+                        "press Compress when you are ready."), tone="info")
+            return
+        self.add_paths(paths)
+        self._quick_start = True
+        self._quick_timer.start(self.quick_quiet_ms)
+
+    def _maybe_start_quick(self) -> None:
+        """Start the quick compression once BOTH are true: no new item has arrived for the quiet
+        period, and every analysis that was started has reported (the last one describes all of
+        the items). Called when the quiet period ends and when an analysis ends."""
+        if self._quick_start and not self._quick_timer.isActive() and self._analyses_out == 0:
+            self._quick_start = False
+            self._start_quick_compression()
+
+    def _free_archive_path(self, path: Path) -> Path:
+        """``unique_path``, which also steps past a name a queued job is about to write: two quick
+        compressions of the same folder must not both be called ``folder.excmp``."""
+        taken = {str(j.out_path).lower() for j in self.queue.jobs
+                 if not j.state.is_terminal and j.kind is JobKind.COMPRESS}
+        candidate, n = path, 2
+        while candidate.exists() or str(candidate).lower() in taken:
+            candidate = path.with_name(f"{path.stem} ({n}){path.suffix}")
+            n += 1
+        return candidate
+
+    def _start_quick_compression(self) -> None:
+        inputs = list(self._pending)
+        if not inputs:
+            return
+        first = inputs[0]
+        stem = first.name if first.is_dir() else (first.stem or first.name)
+        out = self._free_archive_path(first.parent / f"{stem}.excmp")
+        profile = self.presets.current_profile()
+        summary = self._summary
+        if summary is not None and self._infos:
+            summary = self._summary_for(profile)
+        self.queue.temp_dir = self.settings_tab_temp()
+        self.queue.threads = self.settings_tab.threads.value()
+        self.queue.add_compress(inputs, out, profile, summary,
+                                sidecar=self.settings_tab.sidecar_toggle.isChecked())
+        self._clear_after_start()
+        self.tabs.setCurrentIndex(self._activity_index)
 
     def _bring_to_front(self) -> None:
         if self.isMinimized():
@@ -851,6 +990,8 @@ class MainWindow(QMainWindow):
         QApplication.alert(self)            # Windows may refuse focus; this flashes the taskbar
 
     def clear_pending(self) -> None:
+        self._quick_start = False
+        self._quick_timer.stop()
         self._pending.clear()
         self._infos = []
         self._summary = None
@@ -916,6 +1057,7 @@ class MainWindow(QMainWindow):
         self.clear_pending()
 
     def _on_analysis_ready(self, infos: object, summary: object) -> None:
+        self._analyses_out = max(0, self._analyses_out - 1)
         if not isinstance(summary, AnalysisSummary):
             return
         self._infos = list(infos or [])
@@ -952,6 +1094,8 @@ class MainWindow(QMainWindow):
         # still announced "Using Fast, which you picked last time".
         self._offer_remembered_profile()
         self._refresh_actions()
+        # "Compress to an .excmp here": the suggestion above is the profile it runs with.
+        self._maybe_start_quick()
         self.analysisFinished.emit()
 
     def _on_analysis_progress(self, done: int, total: int) -> None:
@@ -970,6 +1114,9 @@ class MainWindow(QMainWindow):
         self.analysis_card.set_note("; ".join(self._analysis_notes[:3]))
 
     def _on_analysis_failed(self, message: str) -> None:
+        self._analyses_out = max(0, self._analyses_out - 1)
+        self._quick_start = False            # nothing to start: the card says what went wrong
+        self._quick_timer.stop()
         self.analysis_card.set_error(message)
         self._summary = None
         self._forget_measurements()
@@ -1285,6 +1432,10 @@ class MainWindow(QMainWindow):
             from .prefs import remember_profile
             remember_profile(category, self.presets.current_profile())
         self.advanced_panel.forget_password()
+        self._clear_after_start()
+
+    def _clear_after_start(self) -> None:
+        """The Compress tab goes back to empty once its items are a queued job."""
         self._profile_touched = False
         self._pending = []
         self._forget_measurements()
@@ -1308,8 +1459,13 @@ class MainWindow(QMainWindow):
     def _start_extract(self, archive: object, dest: object) -> None:
         self.queue.temp_dir = self.effective_temp()
         tab = self.extract_tab
+        # An Explorer entry that had to wait for a password: it still means "here" or "a new
+        # folder", for that archive and the place it was given, and for nothing else.
+        wanted, self._verb_mode = self._verb_mode, None
+        mode = (wanted[1] if wanted is not None and wanted[0] == Path(archive)
+                and Path(dest) == Path(archive).parent else "")
         if tab.is_locked():                       # a password-protected .excmp: the job carries the password
-            self.queue.add_extract(Path(archive), Path(dest), tab.take_password())
+            self.queue.add_extract(Path(archive), Path(dest), tab.take_password(), dest_mode=mode)
         else:                                     # everything else keeps the original call
             self.queue.add_extract(Path(archive), Path(dest))
 
@@ -1325,7 +1481,11 @@ class MainWindow(QMainWindow):
             else self.tr("%s keeps its file names encrypted. Enter its password to "
                          "see what is inside.") % Path(archive).name,
             self.tr("Unlock"),
-            self.extract_tab.unlock_with)
+            self._password_given)
+
+    def _password_given(self, password: str) -> None:
+        self.extract_tab.unlock_with(password)
+        QTimer.singleShot(0, self._next_locked)      # the next waiting archive's question, if any
 
     def _start_selected_extract(self, archive: object, names: object) -> None:
         """Quote the price of a solid archive before charging it.
@@ -1560,7 +1720,8 @@ class MainWindow(QMainWindow):
         # both refreshed below.
         if job.kind is JobKind.EXTRACT:
             self.extract_tab.set_finished(getattr(result, "files_restored", 0),
-                                          getattr(result, "verified", 0))
+                                          getattr(result, "verified", 0),
+                                          getattr(result, "ledger_backed", True))
             # Off by default (I1): opening Explorer unasked steals focus from
             # whatever the user moved on to during a long restore.
             if self.settings_tab.open_after_extract.isChecked():
@@ -1601,10 +1762,16 @@ class MainWindow(QMainWindow):
     def _notify_done(self, job: Job) -> None:
         if not self.settings_tab.notify_toggle.isChecked():
             return
-        title = self.tr("Compression finished")
-        body = self.tr("%s: saved %s (%d%%)") % (
-            job.display_name, fmt_size(job.saved_bytes),
-            round(job.saved_fraction * 100))
+        if job.kind is JobKind.VERIFY:
+            # A check saves nothing: "Compression finished ... saved 0 B (0%)" was what it used to say.
+            title = self.tr("Archive check finished")
+            body = (self.tr("%s: no problem found") if getattr(job.result, "ledger_backed", True)
+                    else self.tr("%s: 7-Zip’s test found no error")) % job.display_name
+        else:
+            title = self.tr("Compression finished")
+            body = self.tr("%s: saved %s (%d%%)") % (
+                job.display_name, fmt_size(job.saved_bytes),
+                round(job.saved_fraction * 100))
         if not self._notifier.notify(title, body, job.out_path):
             # No Windows notification stack available - fall back to the tray
             # balloon rather than dropping the message on the floor.

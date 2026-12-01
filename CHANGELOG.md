@@ -14,11 +14,45 @@ it.
 
 ## [Unreleased]
 
+### Added
+
+- **The Explorer menu is one "ExtremeCompressor" entry with a submenu.** On any file or folder: "Compress…" and "Compress to an
+  .excmp here". On an archive (`.excmp` and the types 7-Zip opens: zip, 7z, rar, tar, gz, bz2, xz, zst, iso, cab, wim, arj, lzh,
+  cpio, rpm, deb, msi, vhd and more) also "Extract here", "Extract to a new folder", "Extract…", "Test archive" and "Open as
+  archive", and on an `.excmp` "Compare with a folder…". Still per user, with no administrator and nothing loaded into Explorer.
+  Other archive types keep their default program: the submenu is added beside it (`SystemFileAssociations`), and only `.excmp`
+  is associated with the app, as before. Windows 11 shows the entry under "Show more options".
+- **"Extract here" and "Extract to a new folder" start at once and never replace anything.** "Extract here" unpacks beside the
+  archive only when every top-level name in it is free there; otherwise, and for an archive whose entries are not plain paths,
+  everything goes to a new folder. A new folder is named after the archive and an existing one is never reused (`name (2)`). The
+  place is chosen when the job runs, so several archives selected together cannot pick the same folder. They queue, one row
+  each on the Activity tab, and the result is said in the window.
+- **"Test archive" works on other formats, and says what it is.** For an `.excmp` it is the full check against the SHA-256
+  ledger. For anything else it is 7-Zip's own test (the archive's own checksums), reported as "7-Zip's test found no error", never
+  as "verified": such an archive has no ledger. Before, the menu refused these archives.
+- **"Compress to an .excmp here".** Analyses the items and starts with the suggested profile: `<name>.excmp` beside the first
+  item, never over an existing file or a name a queued job is about to write. It ignores the one-off settings in Advanced, and it
+  does not start by itself when items are already waiting on the Compress tab.
+- **`excmp shell repair`.** Brings a menu that is already there up to date and adds nothing when there is none. The installer
+  runs it on an update when its menu box is not ticked.
+
 ### Changed
 
 - **A flat app icon.** The glossy 3D icon looked like a stock graphic next to real programs. The new one is a solid blue tile, a white
   document squeezed from both sides and one orange bolt: four flat colours, no gradient or shadow, and it still reads at 16 px.
   `packaging/draw_icon.py` draws it, so the picture can be regenerated and nobody edits a PNG by hand.
+- **An update replaces the old single menu entry.** `excmp shell install` (which the installer runs) removes the "Compress with
+  ExtremeCompressor" entry and the two flat entries on `.excmp` that 0.1.5 and earlier wrote, so the menu never shows both.
+  `excmp shell uninstall` removes both layouts. `excmp shell status` and Settings report the old entry, a half-installed
+  submenu and a submenu that starts another copy, and offer the repair.
+- **"Extract here" from Explorer means here.** It used to go to a folder named after the archive unless the archive held a single
+  folder. It now unpacks beside the archive whenever nothing there would be replaced.
+
+### Fixed
+
+- **The notification after a check no longer says "Compression finished: saved 0 B (0%)".** It says "Archive check finished".
+- **A restored archive with no ledger is no longer summed up as "0 hash(es) verified byte-identical"** on the Restore tab. It
+  says that the archive carries no saved fingerprints and nothing could be checked.
 
 ## [0.1.5] - 2026-12-01
 

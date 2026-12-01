@@ -36,7 +36,8 @@ def test_an_action_then_paths():
     assert got == I.Intake("compress", (Path(r"C:\a b\one.txt"), Path(r"C:\two")))
 
 
-@pytest.mark.parametrize("action", ["compress", "extract", "extract-here", "verify"])
+@pytest.mark.parametrize("action", ["compress", "compress-here", "extract", "extract-here", "extract-to-folder",
+                                    "test", "open", "compare", "verify"])
 def test_every_action_parses(action):
     assert I.parse_intake([action, r"C:\x\y.excmp"]).action == action
 
@@ -70,7 +71,8 @@ def test_surrounding_quotes_and_space_are_stripped():
     assert got.paths == (Path(r"C:\a b\c.txt"),)
 
 
-@pytest.mark.parametrize("action", ["extract", "extract-here", "verify"])
+@pytest.mark.parametrize("action", ["extract", "extract-here", "extract-to-folder", "test", "open", "compare",
+                                    "verify"])
 def test_the_one_archive_actions_take_only_the_first_path(action):
     got = I.parse_intake([action, r"C:\one.excmp", r"C:\two.excmp"])
     assert got.paths == (Path(r"C:\one.excmp"),)
@@ -161,16 +163,22 @@ def test_an_unknown_action_is_refused():
         S.command_line("format-disk", PREFIX)
 
 
+MENU = r"*\shell\ExtremeCompressor"
+FOLDER_MENU = r"Directory\shell\ExtremeCompressor"
+ZIP_MENU = r"SystemFileAssociations\.zip\shell\ExtremeCompressor"
+OURS_MENU = r"SystemFileAssociations\.excmp\shell\ExtremeCompressor"
+
+
 @windows_only
 def test_install_writes_the_verbs_and_status_sees_them(root):
     written = S.install(PREFIX, root=root, check_exists=False)
     assert written
-    assert _read(root, r"*\shell\ExtremeCompressor.Compress", "MUIVerb") == "Compress with ExtremeCompressor"
-    assert _read(root, r"*\shell\ExtremeCompressor.Compress\command") == S.command_line("compress", PREFIX)
-    assert _read(root, r"Directory\shell\ExtremeCompressor.Compress\command") == S.command_line("compress", PREFIX)
+    assert _read(root, MENU, "MUIVerb") == "ExtremeCompressor"
+    assert _read(root, MENU + r"\shell\70Compress\command") == S.command_line("compress", PREFIX)
+    assert _read(root, FOLDER_MENU + r"\shell\70Compress\command") == S.command_line("compress", PREFIX)
     assert _read(root, r"ExtremeCompressor.Archive\shell\open\command") == S.command_line("extract", PREFIX)
-    assert _read(root, r"ExtremeCompressor.Archive\shell\ExtractHere\command") == S.command_line("extract-here", PREFIX)
-    assert _read(root, r"ExtremeCompressor.Archive\shell\Verify\command") == S.command_line("verify", PREFIX)
+    assert _read(root, OURS_MENU + r"\shell\10ExtractHere\command") == S.command_line("extract-here", PREFIX)
+    assert _read(root, OURS_MENU + r"\shell\40Test\command") == S.command_line("test", PREFIX)
     assert _read(root, ".excmp") == "ExtremeCompressor.Archive"
     st = S.status(PREFIX, root=root)
     assert st.installed and not st.stale and not st.missing
@@ -195,8 +203,9 @@ def test_uninstall_removes_exactly_what_install_wrote_and_nothing_else(root):
     S.install(PREFIX, root=root, check_exists=False)
     removed = S.uninstall(root=root)
     assert removed
-    assert not _exists(root, r"*\shell\ExtremeCompressor.Compress")
-    assert not _exists(root, r"Directory\shell\ExtremeCompressor.Compress")
+    assert not _exists(root, MENU)
+    assert not _exists(root, FOLDER_MENU)
+    assert not _exists(root, "SystemFileAssociations")
     assert not _exists(root, "ExtremeCompressor.Archive")
     assert not _exists(root, ".excmp")
     assert _read(root, r"*\shell\SomeoneElse\command") == "other.exe"
@@ -323,17 +332,21 @@ def test_a_foreign_excmp_default_of_any_type_is_not_taken_over(root, kind_name):
 def test_uninstall_leaves_what_somebody_else_put_inside_our_keys(root):
     """The verb keys are ours, but a subkey or value a user (or another tool) added under them is not."""
     S.install(PREFIX, root=root, check_exists=False)
-    _put(root, r"*\shell\ExtremeCompressor.Compress\UserSub", "", "mine")
+    _put(root, MENU + r"\UserSub", "", "mine")
+    _put(root, ZIP_MENU + r"\shell\99Mine\command", "", "zipmine.exe")
     _put(root, r"ExtremeCompressor.Archive", "EditFlags", "65536")
     _put(root, r"ExtremeCompressor.Archive\shell\Mine\command", "", "mine.exe")
     S.uninstall(root=root)
-    assert _read(root, r"*\shell\ExtremeCompressor.Compress\UserSub") == "mine"
+    assert _read(root, MENU + r"\UserSub") == "mine"
+    assert _read(root, ZIP_MENU + r"\shell\99Mine\command") == "zipmine.exe"
     assert _read(root, r"ExtremeCompressor.Archive", "EditFlags") == "65536"
     assert _read(root, r"ExtremeCompressor.Archive\shell\Mine\command") == "mine.exe"
     # ...while everything it wrote is gone: no value of ours is left behind.
     left = _tree(root)
-    assert all(name not in ("MUIVerb", "Icon") for vals in left.values() for name, _ in vals)
-    assert not _exists(root, r"*\shell\ExtremeCompressor.Compress\command")
+    assert all(name not in ("MUIVerb", "Icon", "SubCommands", "CommandFlags")
+               for vals in left.values() for name, _ in vals)
+    assert not _exists(root, MENU + r"\shell")
+    assert not _exists(root, ZIP_MENU + r"\shell\10ExtractHere")
     assert not _exists(root, r"ExtremeCompressor.Archive\shell\open")
 
 
@@ -350,10 +363,16 @@ def test_install_then_uninstall_restores_the_tree_exactly(root):
 
 @windows_only
 def test_install_writes_only_where_it_says(root):
-    """Nothing outside the three trees and the one association is touched."""
+    """Nothing outside the four trees and the one association is touched, and under the by-type tree only the
+    archive types' own keys."""
     S.install(PREFIX, root=root, check_exists=False)
-    tops = {k.lstrip("\\").split("\\")[0] for k in _tree(root) if k.strip("\\")}
-    assert tops == {"*", "Directory", "ExtremeCompressor.Archive", ".excmp"}
+    tree = _tree(root)
+    tops = {k.lstrip("\\").split("\\")[0] for k in tree if k.strip("\\")}
+    assert tops == {"*", "Directory", "ExtremeCompressor.Archive", ".excmp", "SystemFileAssociations"}
+    types = {k.lstrip("\\").split("\\")[1] for k in tree if k.lstrip("\\").startswith("SystemFileAssociations\\")}
+    assert types == set(S.ARCHIVE_EXTENSIONS)
+    # No other program's default is taken: of the file-type keys themselves, only .excmp is written.
+    assert not any(_exists(root, ext) for ext in S.FOREIGN_EXTENSIONS)
 
 
 @windows_only
@@ -361,11 +380,11 @@ def test_the_other_labels_and_icons_are_what_the_menu_shows(root):
     S.install(PREFIX, root=root, check_exists=False)
     icon = f'"{PREFIX[0]}",0'
     assert _read(root, r"ExtremeCompressor.Archive\shell\open", "MUIVerb") == "Extract with ExtremeCompressor"
-    assert _read(root, r"ExtremeCompressor.Archive\shell\ExtractHere", "MUIVerb") == "Extract here"
-    assert _read(root, r"ExtremeCompressor.Archive\shell\Verify", "MUIVerb") == "Verify archive"
+    assert _read(root, OURS_MENU + r"\shell\10ExtractHere", "MUIVerb") == "Extract here"
+    assert _read(root, OURS_MENU + r"\shell\40Test", "MUIVerb") == "Test archive"
     assert _read(root, r"ExtremeCompressor.Archive\shell") == "open"
     assert _read(root, r"ExtremeCompressor.Archive\DefaultIcon") == icon
-    assert _read(root, r"*\shell\ExtremeCompressor.Compress", "Icon") == icon
+    assert _read(root, MENU, "Icon") == icon
 
 
 @windows_only
@@ -399,7 +418,7 @@ def test_status_sees_a_half_installed_menu(root):
 def test_status_reports_stale_even_when_something_is_also_missing(root):
     import winreg
     S.install([r"C:\old\ExtremeCompressor.exe"], root=root, check_exists=False)
-    S._delete_tree(winreg.HKEY_CURRENT_USER, rf"{root}\Directory\shell\ExtremeCompressor.Compress")
+    S._delete_tree(winreg.HKEY_CURRENT_USER, rf"{root}\Directory\shell\ExtremeCompressor")
     st = S.status(PREFIX, root=root)
     assert st.missing and st.stale
 
@@ -469,7 +488,7 @@ def test_the_cli_no_associate_leaves_excmp_alone(root, monkeypatch, tmp_path):
     monkeypatch.setattr(S, "install", lambda *a, **k: real(*a, **{"root": root, **k}))
     assert _cli("install", "--no-associate") == 0
     assert not _exists(root, ".excmp")
-    assert _exists(root, r"*\shell\ExtremeCompressor.Compress")
+    assert _exists(root, MENU)
 
 
 @pytest.mark.parametrize("opt", ["--platform", "--style", "--stylesheet", "--qwindowtitle",

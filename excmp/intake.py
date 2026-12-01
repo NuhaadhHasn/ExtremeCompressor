@@ -5,10 +5,15 @@ can exercise it without a display.
 
 **The command line.** The right-click verbs run ``<program> <action> "%1"``:
 
-    compress      PATH...   queue files and folders on the Compress tab
-    extract       ARCHIVE   open the Extract tab on the archive
-    extract-here  ARCHIVE   open it and start extracting to the suggested folder
-    verify        ARCHIVE   open it and start the restore check
+    compress           PATH...   add files and folders on the Compress tab (the person presses Compress)
+    compress-here      PATH...   analyse them and start at once: ``<first name>.excmp`` beside the first item
+    extract            ARCHIVE   open the Restore tab on the archive (the person picks the folder)
+    extract-here       ARCHIVE   start restoring into the archive's own folder (a new folder if a name is taken)
+    extract-to-folder  ARCHIVE   start restoring into a new folder named after the archive
+    test               ARCHIVE   start the check that restores nothing
+    open               ARCHIVE   open the Restore tab with "What's inside" showing
+    compare            ARCHIVE   open the Restore tab and ask for the folder to compare with
+    verify             ARCHIVE   the old name of ``test`` (menus installed before the submenu still send it)
 
 A bare path (a file dragged onto the exe, "Open with") names no action, and is read as
 ``extract`` for one ``.excmp`` and ``compress`` for anything else.
@@ -28,9 +33,14 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Sequence
 
-ACTIONS = ("compress", "extract", "extract-here", "verify")
+ACTIONS = ("compress", "compress-here", "extract", "extract-here", "extract-to-folder", "test", "open",
+           "compare", "verify")
+#: These take any number of files and folders; paths that arrive close together are one batch.
+COMPRESS_ACTIONS = frozenset({"compress", "compress-here"})
 #: These act on one archive; extra paths are ignored.
-ONE_ARCHIVE_ACTIONS = frozenset({"extract", "extract-here", "verify"})
+ONE_ARCHIVE_ACTIONS = frozenset(ACTIONS) - COMPRESS_ACTIONS
+#: These start work at once, with no question asked first. Several of them queue.
+START_AT_ONCE_ACTIONS = frozenset({"extract-here", "extract-to-folder", "test", "verify"})
 ARCHIVE_SUFFIX = ".excmp"
 
 MAX_PATHS = 5_000

@@ -43,7 +43,7 @@ VersionInfoVersion={#AppVersion}.0
 VersionInfoProductVersion={#AppVersion}
 
 [Tasks]
-Name: contextmenu; Description: "Add ""Compress with ExtremeCompressor"" to the Explorer right-click menu"; GroupDescription: "Explorer:"
+Name: contextmenu; Description: "Add ""ExtremeCompressor"" (compress, extract, test) to the Explorer right-click menu"; GroupDescription: "Explorer:"
 Name: desktopicon; Description: "Create a desktop shortcut"; GroupDescription: "Shortcuts:"; Flags: unchecked
 
 [Files]
@@ -58,7 +58,12 @@ Name: "{group}\ExtremeCompressor"; Filename: "{app}\ExtremeCompressor.exe"
 Name: "{autodesktop}\ExtremeCompressor"; Filename: "{app}\ExtremeCompressor.exe"; Tasks: desktopicon
 
 [Run]
+; `shell install` writes the whole submenu and takes away what an older version wrote (up to 0.1.5 the menu was
+; one flat "Compress with ExtremeCompressor" verb), so an update leaves the new menu and no duplicate entry.
 Filename: "{app}\excmp.exe"; Parameters: "shell install"; Flags: runhidden; Tasks: contextmenu
+; Task not ticked: a menu that is ALREADY there (added later from Settings) is still brought up to date, and a
+; person with no menu gets none (`shell repair` adds nothing where nothing is installed).
+Filename: "{app}\excmp.exe"; Parameters: "shell repair"; Flags: runhidden; Tasks: not contextmenu
 Filename: "{app}\ExtremeCompressor.exe"; Description: "Launch ExtremeCompressor"; Flags: nowait postinstall skipifsilent
 
 [UninstallRun]

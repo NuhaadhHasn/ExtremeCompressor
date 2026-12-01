@@ -38,6 +38,22 @@ The docx2 times were measured twice, once while other work was running and once 
   count (the project measured 8.7 ms a file past the first 24 on the self-test side; the compress side of 55 files plus the analysis
   accounts for the rest). Small, but the range excludes it.
 
+## A third data point (2026-12-01)
+
+The 12 distinct Word files of the first corpus (3.7 MB, 19x expansion; the 15 files of that set share three names), Extreme, two
+rounds on a quiet machine (`C:\excmp-bench\b29\docx_expansion_time.py`): the app estimates **4 s**; the jobs took **46 s** and
+**23 s**. Across the three Word runs the miss is 11.5x, 5.8x (these two rounds) and 10.6x (the 41.7 MB set): about an order of
+magnitude every time. As an INPUT rate Extreme on Word files ran at roughly **0.1 MB/s** (0.08-0.16), against the model's
+~1 MB/s; the PowerPoint set ran at 0.41 MB/s and sits inside its range. "Time follows what Precomp writes" is only half right: the
+per-expanded-MB cost was 0.33-0.65 s/MB here against 1.1 s/MB on the 41.7 MB set, so a flat input rate for `.docx` at Extreme fits
+all three Word runs better than an expansion factor does.
+
+**The fix, when someone calibrates it:** give `.docx` its own Extreme compress and self-test rates in `excmp/estimate.py`
+(`_recode_kind` currently returns None for a `.docx` at Extreme, "B5 measured it and that figure stands"; that sentence is what
+the new data contradicts), about 0.1 MB/s combined, with the compress/verify split read from a profiled run
+(`C:\excmp-bench\b29\profile_job.py EXTREME <folder>`), and update the `.docx` pins in `tests/test_b29_docx_by_content.py` in the same
+change. Not done here: only totals were measured, and a guessed split would be a calibration the backtests cannot check.
+
 ## What was NOT done, and why
 
 The time model was not changed. It is a calibrated model with pinned backtests (B5, B20, B26, B29, B30), and two data points are not a

@@ -840,6 +840,12 @@ def cmd_tools(args) -> int:
     return 0
 
 
+def cmd_doctor(args) -> int:
+    from . import doctor
+    print(doctor.report(), end="")
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="excmp",
                                 description="ExtremeCompressor engine CLI")
@@ -1027,6 +1033,10 @@ def build_parser() -> argparse.ArgumentParser:
     pt = sub.add_parser("tools", help="list the external programs found (7-Zip, Precomp, zpaqfranz...) "
                                        "and which of them came with this app")
     pt.set_defaults(func=cmd_tools)
+
+    pd = sub.add_parser("doctor", help="print the facts a bug report needs (version, Windows, machine, free space, helper "
+                                       "programs); no file names, nothing personal")
+    pd.set_defaults(func=cmd_doctor)
 
     psh = sub.add_parser("shell", help="add, remove or check the Explorer right-click "
                                        "menu (Windows, per user, no administrator)")

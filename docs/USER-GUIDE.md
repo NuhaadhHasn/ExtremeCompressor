@@ -507,6 +507,18 @@ Things it tells you instead of guessing:
 - **Which folder?** If the folder you chose and a folder of the same name inside it both hold files from the
   archive, the app asks which one was archived, with two buttons.
 
+**Restore just the differences.** When some files are missing from the folder or differ from the archive, a button under
+the list says **Restore the N files that are missing or changed…**. It takes the archive's own copy of exactly those
+files and restores them, each one checked against its saved fingerprint, into the folder named under **Restore to**.
+It never overwrites the folder you compared: if **Restore to** is that folder, a folder inside it, or a folder that
+holds it, the app asks you to choose a different one, because restoring there would put the archive's copy over a file
+you changed. Files that are only in the folder are not part of it (the archive has nothing for them), and neither are
+links or files that could not be compared. A solid archive says first what reaching the files costs, as **Restore
+selected** does, and asks you to confirm. If there are more differences than the program keeps, no button is shown, so
+it can never restore only some of them under that name.
+
+![Comparing a folder with an archive: the differences, and the button that restores them](images/guide/16-compare-differences.png)
+
 The list shows the first 500 differences and says how many more there are. The command line lists them all, see
 [`excmp compare`](#compare-is-a-folder-still-what-the-archive-holds). A password-protected archive asks for its
 password first. An archive in several parts, or with a password, is first joined or unlocked in the temp folder, which
@@ -675,6 +687,7 @@ capitals do not matter). Clear the box, or press its ✕, to see them all again.
 | **Appearance** > **Switch theme** | Dark or light. | dark |
 | **Explorer right-click menu** > **Add / Remove / Repair** | See [9](#9-the-explorer-right-click-menu). | not added |
 | **Updates** > **Check for updates** and **Look once a day** | See [10.9](#109-update-the-app). | on |
+| **Diagnostics** > **Copy diagnostics** | Puts the facts a bug report needs on the clipboard as plain text: the version, the Windows build, cores and RAM, the free space where work files go, and which helper programs were found. It holds no file names and nothing personal (your home folder shows as `~`, no user name is printed). The same text as `excmp doctor`. | - |
 | **Tools on this machine** | The full list of tools found, with versions and paths. Notes: "legacy" (never used to make archives) and "update it" (an old version with a known problem). A tool that is built in says so, and one that came with the installer says "included with the app". | - |
 
 ---
@@ -1106,6 +1119,14 @@ excmp hash "D:\Photos\a.jpg"
 ```
 260a73d4...1e037b11  D:\Photos\a.jpg
 ```
+
+### doctor: what to paste into a bug report
+
+```
+excmp doctor
+```
+
+Prints the version, the Windows build, the cores and RAM, the free space where work files go, and the helper programs found (marking those that came with the app). No file names and nothing personal: the home folder is shown as `~`. In the window, **Settings > Diagnostics > Copy diagnostics** puts the same text on the clipboard. The bug report form asks for it.
 
 ### shell: the Explorer menu
 

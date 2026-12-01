@@ -39,19 +39,18 @@ body:
       required: true
 
   - type: textarea
-    id: tools
+    id: diagnostics
     attributes:
-      label: Which tools your machine has
+      label: Diagnostics
       description: >
-        Paste the output of this. It matters more than anything else in this
-        form: the routing, the chain and therefore the bug all depend on which
-        binaries were discovered and at what version.
+        Paste the output of `excmp doctor`, or click Settings > Diagnostics >
+        Copy diagnostics in the window and paste. It matters more than anything
+        else in this form: the routing, the chain and therefore the bug all
+        depend on the version, the machine and which helper programs were
+        found. It contains no file names and nothing personal.
       render: shell
       value: |
-        # Run this in the repo (or where excmp is installed) and paste the output.
-        # Verified to work as written on 2026-09-09 - no nested double quotes,
-        # so it survives cmd and PowerShell unchanged.
-        .venv\Scripts\python.exe -c "from excmp.tools import find_tools; [print(f'{n:12} {(t.version or chr(63)) if t else chr(45):24} {t.path if t else chr(45)}') for n, t in find_tools(with_versions=True).items()]"
+        # Run:  excmp doctor      (or Settings > Copy diagnostics) and paste the result here.
     validations:
       required: true
 
@@ -67,27 +66,6 @@ body:
       render: shell
     validations:
       required: false
-
-  - type: input
-    id: version
-    attributes:
-      label: Version
-      description: "`excmp --version`, or the number in the window's bottom-right corner."
-      placeholder: "0.1.0"
-    validations:
-      required: true
-
-  - type: input
-    id: windows
-    attributes:
-      label: Windows version and machine
-      description: >
-        `winver` gives the build. Cores and RAM matter for anything about
-        memory, threads or timing — the reference machine is a 2-core i7-3540M
-        with 16 GB, which is weak on purpose.
-      placeholder: "Windows 10 Pro 19045, 2 cores, 16 GB"
-    validations:
-      required: true
 
   - type: textarea
     id: input-shape

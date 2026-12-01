@@ -360,6 +360,8 @@ and "verify before success" guarantees intact.
 Found a bug? Run `excmp doctor` (or Settings > Copy diagnostics) and paste the result into the report: it has no file names and nothing
 personal.
 
+Privacy: the program collects nothing and contacts only GitHub, see [PRIVACY.md](PRIVACY.md).
+
 ## 📄 License
 
 MIT for this codebase — see [LICENSE](LICENSE). External tools keep their own

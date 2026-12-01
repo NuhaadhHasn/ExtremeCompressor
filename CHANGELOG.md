@@ -14,6 +14,12 @@ it.
 
 ## [Unreleased]
 
+### Changed
+
+- **A flat app icon.** The glossy 3D icon looked like a stock graphic next to real programs. The new one is a solid blue tile, a white
+  document squeezed from both sides and one orange bolt: four flat colours, no gradient or shadow, and it still reads at 16 px.
+  `packaging/draw_icon.py` draws it, so the picture can be regenerated and nobody edits a PNG by hand.
+
 ## [0.1.5] - 2026-12-01
 
 ### Added

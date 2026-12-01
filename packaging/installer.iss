@@ -1,8 +1,8 @@
 ; Inno Setup script for ExtremeCompressor (E3). UNBUILT: see packaging\README.md.
-; Build:  iscc /DAppVersion=0.1.4 packaging\installer.iss   (after PyInstaller made dist\ExtremeCompressor)
+; Build:  iscc /DAppVersion=0.1.5 packaging\installer.iss   (after PyInstaller made dist\ExtremeCompressor)
 
 #ifndef AppVersion
-  #define AppVersion "0.1.4"
+  #define AppVersion "0.1.5"
 #endif
 
 [Setup]

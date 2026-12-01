@@ -1,3 +1,37 @@
+# 🚦 START HERE — handoff (rewritten 2026-12-01: 0.1.5 released; restore-the-differences, doctor, regenerable screenshots; older blocks below are history)
+
+> **2026-12-01: v0.1.5 is PUBLISHED and installed** (https://github.com/NuhaadhHasn/ExtremeCompressor/releases/tag/v0.1.5; signature verified
+> against the built-in key). Checks, all passed: the full suite (3,049 passed, 1 skipped, 1 xfailed; 80 min because memory was tight) with the
+> corpus guard clean, CI green, the real in-app update 0.1.4 -> 0.1.5 (the first attempt exited 1 because the old window was still starting
+> and ignored the close request: Setup waited its 20 s and refused cleanly, which is the designed behaviour; the rerun, waiting until the
+> window was ready, exited 0), the smoke test (33 checks), and `clean-machine.yml` on the released file. New in 0.1.5:
+> - **Restore just the differences** (Restore tab, after a comparison): the archive's own copy of the missing and changed files, through
+>   the ordinary checked restore, into the folder under "Restore to"; refuses a destination that is the compared folder, inside it or holding
+>   it; offers nothing when the engine could not keep every difference. Found along the way and fixed: the selected-restore path read a solid
+>   archive's cost only from the "What's inside" list, so a restore started from a comparison replayed the whole archive without saying so.
+> - **`excmp doctor` and Settings > Copy diagnostics** (`excmp/doctor.py`): version, Windows build, cores/RAM, free space, tools found. No file
+>   names, nothing personal (home shown as `~`). The bug form asks for it (it asked installed-app users to run a Python one-liner in the repo).
+> - **`tools/guide_shots.py`** regenerates every guide picture (16, incl. the compare screen) from the QA sweep in one command, with a test
+>   that keeps its mapping in step with the guide; the README shots and GIF come from `tools/shots.py` (both regenerated for the current UI).
+>
+> **The top open ESTIMATOR item (measured, not fixed):** Extreme on WORD files takes about 6-11x the time the app shows (three runs: 4 s est vs
+> 23-46 s, 39 s est vs 414 s; roughly 0.1 MB/s of input against the model's ~1 MB/s). Sizes are sound (7 of 7 inside the range or smaller);
+> Insane on a PowerPoint set landed inside both ranges (13.4 MB, 1,284 s); PowerPoint times are inside. Record, data and the exact fix recipe:
+> `docs/benchmarks/2026-11-30-second-corpus-estimator-check.md` (give `.docx` its own Extreme rates in `excmp/estimate.py`, with the
+> compress/verify split from `profile_job.py EXTREME`, and update the pins in `tests/test_b29_docx_by_content.py` in the same change). Needs a
+> quiet-machine protocol, so it was not tuned on a guess.
+>
+> **winget:** PR #491011 (0.1.2) still waits for a volunteer moderator (no human reply as of 2026-12-01). The 0.1.3-0.1.5 manifests are NOT
+> submitted: one update PR for the latest version after it merges (or replace its files, with the owner's agreement).
+> **Signing:** unchanged: the owner applies to SignPath (`docs/signing/SIGNPATH-APPLICATION-DRAFT.md`).
+>
+> **Ideas, not started (ranked):** (1) fix the Word-at-Extreme time estimate (above); (2) "compare" and "restore the differences" on the command
+> line (`excmp compare --restore-to DIR`); (3) an Explorer "Compare with an archive…" verb; (4) an opt-in "move the originals to the Recycle Bin after a
+> verified archive" (NEEDS THE OWNER: it breaks the product rule "inputs are never modified"; compare + verify make it safe enough to ask);
+> (5) incremental update of an existing archive (adds only changed files; a format change, the biggest feature); (6) scheduled backup jobs
+> (Task Scheduler). Not verified on this PC: Python 3.11, real FAT/exFAT drives, a real screen reader, OneDrive placeholders, `winget install`
+> from the manifest.
+
 # 🚦 START HERE — handoff (rewritten 2026-11-30: 0.1.4 released; compare-a-folder, UI polish, signing groundwork; older blocks below are history)
 
 > **2026-11-30: v0.1.4 is PUBLISHED** (https://github.com/NuhaadhHasn/ExtremeCompressor/releases/tag/v0.1.4; signature verified against the

@@ -86,3 +86,26 @@ def test_the_icon_is_bundled_into_the_frozen_app():
     """The spec ships the whole assets folder, so the window's SVG travels with it."""
     text = (ROOT / "packaging" / "ExtremeCompressor.spec").read_text(encoding="utf-8")
     assert '(str(ROOT / "assets"), "assets")' in text
+
+
+def test_the_master_is_the_flat_drawing_and_can_be_regenerated():
+    """Flat since 2026-12-01: the committed master is exactly what packaging/draw_icon.py draws, so nobody hand-edits a PNG."""
+    import importlib.util
+
+    from PySide6.QtGui import QGuiApplication, QImage
+    _app = QGuiApplication.instance() or QGuiApplication(["t", "-platform", "offscreen"])
+    spec = importlib.util.spec_from_file_location("draw_icon", ROOT / "packaging" / "draw_icon.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    drawn = mod.draw(512).convertToFormat(QImage.Format.Format_ARGB32)
+    committed = QImage(str(MASTER)).convertToFormat(QImage.Format.Format_ARGB32)
+    assert drawn == committed, "assets/app-icon-512.png is not what packaging/draw_icon.py draws: run it and make_icon.py"
+
+
+def test_the_design_is_flat_solid_colours_with_no_gradient():
+    from PySide6.QtGui import QImage
+    img = QImage(str(MASTER))
+    tile = img.pixelColor(30, 256).name()
+    assert img.pixelColor(256, 24).name() == tile == img.pixelColor(480, 256).name()      # one solid tile colour, edge to edge
+    assert img.pixelColor(256, 110).name() == "#ffffff"                                  # the paper
+    assert img.pixelColor(256, 392).name() == "#ffffff"                                  # no shading down the paper

@@ -5,9 +5,9 @@ r"""Build assets/app.ico (16-256 px, PNG-compressed entries) from the 512 px mas
 Needs only PySide6, so there is nothing new to install. The .ico is committed; rerun this after replacing the
 master. ``--preview`` also writes packaging\icon-sizes.png (the small sizes enlarged, to look at).
 
-The master is a design made with Gemini on 2026-11-25 (a document squeezed from both sides, with a lightning bolt
-for "extreme"), cut out of its white background and saved as a transparent 512 px PNG. Windows only ever scales an
-icon down from the 256 px entry, which is why the master is bigger than anything shipped.
+The master is drawn in code by packaging\draw_icon.py (flat since 2026-12-01: a solid tile, a pinched document, two arrows and a
+bolt; the earlier glossy 3D design made with Gemini looked like a stock icon). Windows only ever scales an icon down from the 256 px
+entry, which is why the master is bigger than anything shipped.
 """
 
 from __future__ import annotations

@@ -15,6 +15,7 @@ import errno
 import hashlib
 import json
 import os
+import re
 import shutil
 import stat as _stat
 import sys
@@ -690,6 +691,9 @@ class ExtractResult:
     # NOT "checked and found zero good". The UI must not render the two the
     # same way - the verified restore is the one guarantee this project sells.
     ledger_backed: bool = True
+    #: Something the person has to be told although the restore succeeded: an item that ended up
+    #: somewhere other than ``out_dir`` (see :func:`extract_beside`). One sentence, or empty.
+    note: str = ""
 
 
 class EncryptedArchiveError(ContainerError):
@@ -1838,10 +1842,53 @@ def extract_any(archive: Path, out_dir: Path, ctx: StageContext,
     is the entire value proposition.
     """
     archive = Path(archive)
+    out_dir = Path(out_dir)
     with opened_for_reading(archive, ctx, password, keyfile) as opened:
         if is_excmp(opened):
-            return extract(opened, out_dir, ctx)
-        return _extract_foreign(opened, out_dir, ctx, password)
+            # `opened` may be a decrypted or joined temporary copy. The mark is on the file the
+            # person downloaded.
+            return extract(opened, out_dir, ctx, zone_source=archive)
+        # Only when the folder holds nothing else: without a ledger there is no telling which of
+        # the files in a folder that was already in use came out of this archive.
+        alone = not out_dir.exists() or not any(out_dir.iterdir())
+        result = _extract_foreign(opened, out_dir, ctx, password)
+        if alone:
+            _mark_as_downloaded(archive, out_dir)
+        return result
+
+
+def _mark_as_downloaded(archive: Path, folder: Path) -> None:
+    """Carry a downloaded archive's mark onto everything in ``folder`` (all of it came out of that
+    archive). 7-Zip does not do this from the command line; without it a downloaded zip's
+    ``run.cmd`` starts with no warning from Windows.
+
+    Each file is left as it was otherwise: writing the stream moves a file's last-write time, and
+    nothing sets it again afterwards (as the ledger does for one of ours), so the date 7-Zip gave
+    it from the archive is put back; and a read-only file, which refuses the write, has the
+    attribute lifted for that moment. Never raises: a file that could not be marked is still a
+    file the person correctly received.
+    """
+    from .motw import read_zone, write_zone
+
+    zone = read_zone(archive)
+    if not zone:
+        return
+    for path in Path(folder).rglob("*"):
+        try:
+            if not path.is_file():
+                continue
+            before = os.stat(path)
+            read_only = not before.st_mode & _stat.S_IWRITE
+            if read_only:
+                os.chmod(path, before.st_mode | _stat.S_IWRITE)
+            try:
+                write_zone(path, zone)
+            finally:
+                if read_only:
+                    os.chmod(path, before.st_mode)
+                os.utime(path, ns=(before.st_atime_ns, before.st_mtime_ns))
+        except OSError:
+            continue
 
 
 def _extract_foreign(archive: Path, out_dir: Path, ctx: StageContext,
@@ -1931,22 +1978,147 @@ def folder_name_for(archive: Path) -> str:
     return cleaned
 
 
-def _claim_private_folder(archive: Path) -> Path:
-    """Make, and return, an empty folder beside ``archive`` that nothing else knows about. The
-    restore happens in it. ``mkdir`` without ``exist_ok`` is the claim. Beside the archive, not in
-    temp, so that putting the result in place is a rename on the same drive and never a copy."""
-    for _ in range(100):
-        stage = archive.parent / f"~extracting-{os.urandom(4).hex()}"
+#: The private folder is ``~x-1a2b3c`` beside the archive. Short on purpose: its name is in the
+#: path of every file while it is being restored, and a long one pushed deep trees past what
+#: Windows accepts although the finished restore would have fitted.
+_STAGE_NAME = re.compile(r"^~x-[0-9a-f]{6}$")
+#: Inside it: this file (so a folder a crash left behind can be recognised as ours, and so a
+#: person who finds one knows what it is), and ``c``, where the restore is made.
+_STAGE_MARKER = "ExtremeCompressor is restoring here.txt"
+_STAGE_CONTENT = "c"
+_STAGE_MAX_AGE_S = 86400.0
+#: Another program often has a file open for a moment just after it is written (a virus scanner,
+#: the indexer, a preview pane), and Windows will not rename the file or any folder above it while
+#: it does. So "in use" is tried again: these waits, about four seconds in all.
+_RENAME_RETRY_DELAYS: tuple[float, ...] = (0.05, 0.1, 0.2, 0.4, 0.8, 1.2, 1.5)
+
+
+def _pause(seconds: float) -> None:
+    time.sleep(seconds)
+
+
+class RestoreNotPlacedError(ContainerError):
+    """The restore is complete, and it is still in its private folder: the files could not be
+    given their place. The message says where they are. Nothing was deleted."""
+
+
+class _Stage:
+    """The private folder one restore from Explorer is made in.
+
+    The marker file is held OPEN for as long as the restore runs. Windows refuses to rename or
+    delete a file somebody has open, and that is how :func:`_sweep_stale_stages` in another window
+    can tell a restore that is running (however long) from one that a crash left behind.
+    """
+
+    def __init__(self, root: Path, marker) -> None:
+        self.root = root
+        self.content = root / _STAGE_CONTENT
+        self._marker = marker
+
+    def _release(self) -> None:
+        marker, self._marker = self._marker, None
+        if marker is not None:
+            try:
+                marker.close()
+            except OSError:
+                pass
+
+    def discard(self) -> None:
+        """The restore failed or was cancelled: none of this is worth keeping. Tried again for a
+        few seconds if a file is in use; what still cannot go keeps its marker and is swept later."""
+        self._release()
+        for delay in (0.0, *_RENAME_RETRY_DELAYS):
+            if delay:
+                _pause(delay)
+            rmtree_force(self.root)
+            if not os.path.lexists(self.root):
+                return
+
+    def finish(self) -> None:
+        """Everything in ``content`` has been put in place: take the empty shell away."""
+        self._release()
+        for leftover in (self.root / _STAGE_MARKER,):
+            try:
+                leftover.unlink()
+            except OSError:
+                pass
+        for folder in (self.content, self.root):
+            try:
+                folder.rmdir()                           # only ever an empty folder: never rmtree here
+            except OSError:
+                pass
+
+    def keep(self) -> None:
+        """A finished restore stays here. Take the marker away, so nothing ever sweeps it."""
+        self._release()
         try:
-            stage.mkdir()
-            return stage
+            (self.root / _STAGE_MARKER).unlink()
+        except OSError:
+            pass
+
+
+def _claim_private_folder(archive: Path) -> _Stage:
+    """Make an empty folder beside ``archive`` that nothing else knows about. The restore happens
+    in it. ``mkdir`` without ``exist_ok`` is the claim. Beside the archive, not in temp, so that
+    putting the result in place is a rename on the same drive and never a copy."""
+    for _ in range(100):
+        root = archive.parent / f"~x-{os.urandom(3).hex()}"
+        try:
+            root.mkdir()
         except FileExistsError:
             continue
         except OSError as exc:
             raise ContainerError(
                 f"could not make a folder for {archive.name} beside it ({exc.strerror or exc}). "
                 f"Use Extract… and choose another place") from exc
+        try:
+            marker = open(root / _STAGE_MARKER, "w", encoding="utf-8")
+            marker.write(f"ExtremeCompressor is restoring {archive.name} in this folder.\n"
+                         f"If the restore has ended and this folder is still here, it is safe to delete.\n")
+            marker.flush()
+            (root / _STAGE_CONTENT).mkdir()
+        except OSError as exc:
+            rmtree_force(root)
+            raise ContainerError(
+                f"could not make a folder for {archive.name} beside it ({exc.strerror or exc}). "
+                f"Use Extract… and choose another place") from exc
+        return _Stage(root, marker)
     raise ContainerError(f"could not make a working folder beside {archive.name}")
+
+
+def _sweep_stale_stages(parent: Path) -> None:
+    """Remove private folders a killed restore left in ``parent`` more than a day ago.
+
+    Only what is clearly ours: a FOLDER with exactly a private folder's name, holding our marker
+    file, whose marker is older than a day and is not held open by a restore that is still running.
+    A finished restore that could not be put in place has no marker (:meth:`_Stage.keep`) and is
+    never touched. Nothing else in the folder is looked at. Never raises.
+    """
+    try:
+        entries = list(os.scandir(parent))
+    except OSError:
+        return
+    now = time.time()
+    for entry in entries:
+        if not _STAGE_NAME.match(entry.name):
+            continue
+        marker = Path(entry.path) / _STAGE_MARKER
+        probe = marker.with_name(marker.name + ".old")
+        try:
+            if not entry.is_dir(follow_symlinks=False):
+                continue
+            info = os.stat(marker, follow_symlinks=False)
+            if not _stat.S_ISREG(info.st_mode) or now - info.st_mtime < _STAGE_MAX_AGE_S:
+                continue
+            os.rename(marker, probe)                     # refused while a restore holds it open
+        except OSError:
+            continue
+        rmtree_force(Path(entry.path))
+        if os.path.lexists(entry.path):                  # could not all go: still ours, for next time
+            try:
+                os.rename(probe, marker)
+            except OSError:
+                pass
 
 
 def _rename_no_replace(src: Path, dst: Path) -> None:
@@ -1958,45 +2130,111 @@ def _rename_no_replace(src: Path, dst: Path) -> None:
     os.rename(src, dst)
 
 
-def _settle_as_new_folder(stage: Path, archive: Path) -> Path:
-    """Give the private folder its real name beside the archive: ``name``, else ``name (2)``,
-    ``name (3)``... An existing folder or file of that name is never reused or merged into."""
+def _retry_rename(src: Path, dst: Path) -> None:
+    """:func:`_rename_no_replace`, tried again for a few seconds while Windows says the item is in
+    use. A name that is TAKEN is never waited for: that will not change, and must not be raced."""
+    refused: OSError | None = None
+    for delay in (0.0, *_RENAME_RETRY_DELAYS):
+        if delay:
+            _pause(delay)
+        try:
+            _rename_no_replace(src, dst)
+            return
+        except FileExistsError:
+            raise
+        except PermissionError as exc:
+            refused = exc
+    assert refused is not None
+    raise refused
+
+
+def _settle_as_new_folder(content: Path, archive: Path) -> Path:
+    """Give the restored folder its real name beside the archive: ``name``, else ``name (2)``,
+    ``name (3)``... An existing folder or file of that name is never reused or merged into.
+    Raises ``OSError`` when the folder cannot be renamed at all (something in it is in use)."""
     base = folder_name_for(archive)
     for n in range(1, 10_000):
         candidate = archive.parent / (base if n == 1 else f"{base} ({n})")
         try:
-            _rename_no_replace(stage, candidate)
+            _retry_rename(content, candidate)
             return candidate
         except FileExistsError:
             continue
-        except OSError as exc:
+        except OSError:
             if os.path.lexists(candidate):               # somebody made it between the look and the rename
                 continue
-            raise ContainerError(
-                f"could not make a folder for {archive.name} beside it ({exc.strerror or exc}). "
-                f"Use Extract… and choose another place") from exc
-    raise ContainerError(f"too many folders named like {base} beside {archive.name}")
+            raise
+    raise OSError(f"too many folders named like {base} beside {archive.name}")
 
 
-def _move_in_without_replacing(stage: Path, parent: Path) -> bool:
-    """Move everything in ``stage`` into ``parent``, all of it or none of it. False, with nothing
-    left in ``parent``, when any of the names is taken there (now, or by the time its turn comes)."""
-    tops = sorted(stage.iterdir())
+def _move_in_without_replacing(content: Path, parent: Path) -> tuple[bool, list[str]]:
+    """Move everything in ``content`` into ``parent``, all of it or none of it.
+
+    ``(True, [])`` when it all went. Otherwise ``(False, stranded)``: a name was taken (now, or by
+    the time its turn came) or an item was in use, and what had already gone in was taken back.
+    ``stranded`` names the items that could NOT be taken back and are still in ``parent``: the
+    caller must say so, because the archive is then in two places.
+    """
+    tops = sorted(content.iterdir())
     if any(os.path.lexists(parent / top.name) for top in tops):
-        return False
+        return False, []
     moved: list[str] = []
     try:
         for top in tops:
-            _rename_no_replace(top, parent / top.name)
+            _retry_rename(top, parent / top.name)
             moved.append(top.name)
     except OSError:
+        stranded: list[str] = []
         for name in reversed(moved):                     # take back what was already put there
             try:
-                _rename_no_replace(parent / name, stage / name)
+                _retry_rename(parent / name, content / name)
             except OSError:
-                pass
-        return False
-    return True
+                stranded.append(name)
+        return False, sorted(stranded)
+    return True, []
+
+
+def _put_in_place(stage: _Stage, archive: Path, mode: str, result: ExtractResult,
+                  ctx: StageContext) -> ExtractResult:
+    """The restore in ``stage`` is complete (for ours: every file has passed its check). Put it
+    where it was asked for. From here on NOTHING deletes a restored file, whatever goes wrong."""
+    parent, content = archive.parent, stage.content
+    if not any(content.iterdir()):                       # nothing in the archive: no empty folder
+        stage.finish()
+        result.out_dir = parent
+        return result
+    stranded: list[str] = []
+    if mode == "here":
+        placed, stranded = _move_in_without_replacing(content, parent)
+        if placed:
+            stage.finish()
+            result.out_dir = parent
+            return result
+
+    def lying_beside() -> str:
+        if not stranded:
+            return ""
+        many = len(stranded) > 1
+        return (f"{', '.join(stranded)} could not be moved back (another program is using "
+                f"{'them' if many else 'it'}) and {'are' if many else 'is'} in {parent}")
+
+    try:
+        result.out_dir = _settle_as_new_folder(content, archive)
+    except OSError as exc:
+        stage.keep()
+        checked = " and every file passed its check" if result.ledger_backed else ""
+        beside = lying_beside()
+        raise RestoreNotPlacedError(
+            f"{archive.name} was restored{checked}, but the files could not be given their place "
+            f"because another program is using one of them ({exc.strerror or exc}). They are "
+            f"complete in {content}: move them from there yourself. Nothing was replaced or removed"
+            + (f". {beside}" if beside else "")) from exc
+    stage.finish()
+    if stranded:
+        result.note = (f"{lying_beside()}. Everything else from {archive.name} is in "
+                       f"{result.out_dir}. Nothing was replaced")
+        ctx.log_cb("restore", result.note)
+    return result
 
 
 def _plain_top_names(names) -> set[str] | None:
@@ -2035,7 +2273,7 @@ def extract_beside(archive: Path, mode: str, ctx: StageContext,
                    keyfile: Path | None = None) -> ExtractResult:
     """Unpack ``archive`` next to itself, never over anything. ``result.out_dir`` says where.
 
-    The restore is made in a private folder beside the archive (``~extracting-…``), whichever mode
+    The restore is made in a private folder beside the archive (``~x-…``), whichever mode
     is asked for. What happens to that folder afterwards is the mode:
 
     ``mode="folder"``: it is renamed to a new folder named after the archive
@@ -2050,14 +2288,21 @@ def extract_beside(archive: Path, mode: str, ctx: StageContext,
     later review found the check that came out of it could be fooled (a listed ``aux`` lands as
     ``_aux``). Nothing here trusts a listing any more: the names compared are the names on disk.
 
-    An archive with nothing in it leaves no folder, and a restore that fails leaves nothing at
-    all. Ours is restored with every file checked against its SHA-256; anybody else's is handed
-    to 7-Zip and ``ledger_backed`` is False, as in :func:`extract_any`.
+    **What can still go wrong, and what happens then.** A restore that fails or is cancelled
+    leaves nothing. Once the restore is complete nothing deletes it: if another program has one
+    of the files open for longer than the few seconds this waits, the files stay in the private
+    folder and :class:`RestoreNotPlacedError` says where. If an item that had been moved in cannot
+    be taken back, ``result.note`` (or that error) names it. An archive with nothing in it leaves
+    no folder.
+
+    Ours is restored with every file checked against its SHA-256; anybody else's is handed to
+    7-Zip and ``ledger_backed`` is False, as in :func:`extract_any`. Either way the files carry
+    the archive's "downloaded from the internet" mark, if it has one.
     """
     if mode not in ("here", "folder"):
         raise ValueError(f"unknown mode {mode!r}")
     archive = Path(archive)
-    parent = archive.parent
+    _sweep_stale_stages(archive.parent)
     with opened_for_reading(archive, ctx, password, keyfile) as opened:
         ours = is_excmp(opened)
         if mode == "here" and not ours:
@@ -2074,20 +2319,16 @@ def extract_beside(archive: Path, mode: str, ctx: StageContext,
                 mode = "folder"
         stage = _claim_private_folder(archive)
         try:
-            result = (extract(opened, stage, ctx) if ours
-                      else _extract_foreign(opened, stage, ctx, password))
-            if not any(stage.iterdir()):                     # nothing in the archive: no empty folder
-                rmtree_force(stage)
-                result.out_dir = parent
-            elif mode == "here" and _move_in_without_replacing(stage, parent):
-                rmtree_force(stage)                          # empty now; never worth failing the job over
-                result.out_dir = parent
+            if ours:
+                # `opened` may be a decrypted or joined temporary copy; the mark is on `archive`.
+                result = extract(opened, stage.content, ctx, zone_source=archive)
             else:
-                result.out_dir = _settle_as_new_folder(stage, archive)
-            return result
+                result = _extract_foreign(opened, stage.content, ctx, password)
+                _mark_as_downloaded(archive, stage.content)
         except BaseException:
-            rmtree_force(stage)                              # private: all of it came from this job
+            stage.discard()                                  # private, and not a finished restore
             raise
+        return _put_in_place(stage, archive, mode, result, ctx)
 
 
 def is_ours(archive: Path) -> bool:
@@ -2571,8 +2812,13 @@ def extract(archive: Path, out_dir: Path, ctx: StageContext,
             password: str | None = None,
             digests_out: dict[str, str] | None = None,
             keyfile: Path | None = None, *,
-            stamp_mtimes: bool = True) -> ExtractResult:
+            stamp_mtimes: bool = True,
+            zone_source: Path | None = None) -> ExtractResult:
     """Restore an ``.excmp`` and hash-verify every file against its ledger (see `_extract`).
+
+    ``zone_source`` is the file whose "downloaded from the internet" mark the restored files get,
+    when that is not ``archive``: a caller that decrypted or joined the archive first hands over a
+    temporary copy, and a temporary copy was never downloaded.
 
     ``stamp_mtimes=False`` leaves out the last, cosmetic pass that sets each file's recorded
     modification time. Only `verify_archive` asks for that: its restore is deleted unread.
@@ -2586,7 +2832,7 @@ def extract(archive: Path, out_dir: Path, ctx: StageContext,
     created = not out_dir.exists()
     try:
         return _extract(archive, out_dir, ctx, password, digests_out, keyfile,
-                        stamp_mtimes=stamp_mtimes)
+                        stamp_mtimes=stamp_mtimes, zone_source=zone_source)
     except BaseException:
         if created:
             try:
@@ -2600,7 +2846,8 @@ def _extract(archive: Path, out_dir: Path, ctx: StageContext,
              password: str | None = None,
              digests_out: dict[str, str] | None = None,
              keyfile: Path | None = None, *,
-             stamp_mtimes: bool = True) -> ExtractResult:
+             stamp_mtimes: bool = True,
+             zone_source: Path | None = None) -> ExtractResult:
     """Restore an ``.excmp`` and hash-verify every file against its ledger.
 
     ``digests_out`` (D5) is handed straight to
@@ -2617,7 +2864,7 @@ def _extract(archive: Path, out_dir: Path, ctx: StageContext,
     job_dir = Path(tempfile.mkdtemp(prefix="excmp-x-", dir=ctx.temp_dir))
     # The zone lives on the file the user actually downloaded. `archive` is
     # rebound below when the archive is encrypted, so keep the original.
-    source_archive = archive
+    source_archive = Path(zone_source) if zone_source is not None else archive
     try:
         # F1: an encrypted archive is decrypted into the job dir first, and
         # everything after this line is the ordinary path. Same shape as the
@@ -2671,7 +2918,7 @@ def _extract(archive: Path, out_dir: Path, ctx: StageContext,
                         and job_dir in consumed_path.parents):
                     # B31: the rebuilt stream replaces it; do not hold both.
                     consumed_path.unlink(missing_ok=True)
-                produced = _tree_size(current) - already
+                produced = _tree_size(current) - (already if Path(current) == out_dir else 0)
                 if produced > budget:
                     raise ContainerError(
                         f"stage '{sid}' produced {produced >> 20} MiB, beyond "

@@ -217,6 +217,14 @@ class ResultsPanel(QFrame):
                         "it carries no SHA-256 ledger — the files came out, but "
                         "nothing could be checked against one · %s")
                 % fmt_duration(job.elapsed_s))
+        note = getattr(job.result, "note", "")
+        if note:
+            # The restore succeeded, but not all of it is where the headline's folder is (an item
+            # another program was holding could not be moved). Said first, and not in green.
+            self.subline.setText(f"{note} · {self.subline.text()}")
+            self.hero.setProperty("tone", "warn")
+            repolish(self.hero)
+        self.hero.setAccessibleName(f"{self.hero.text()}. {self.subline.text()}")
         self.bars.setVisible(False)
         self._clear_breakdown()
         self._clear_reasons()

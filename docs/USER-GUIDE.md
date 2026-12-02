@@ -722,7 +722,7 @@ Right-click a file, a folder or an archive and point at **ExtremeCompressor**. A
 | Entry | What happens |
 |---|---|
 | **Compress…** | The app opens on the Compress tab with the items added and analysed, and a profile suggested. You choose and press Compress. Select many items and right-click once: they all arrive in one window. |
-| **Compress to an .excmp here** | The app analyses the items and starts at once with the profile it suggests. The archive is named after the first item and is written beside it (`Holiday` becomes `Holiday.excmp`; if that name is taken, `Holiday (2).excmp`). It is always a plain `.excmp`: a password, a split or another format set in Advanced is not used. Several selected items become one archive: Explorer hands them over one by one, so the app waits until no new item from that folder has arrived for about two and a half seconds, and then starts. Anything else is its own archive: items from another folder, or a second click later on. (If an item arrives later than that, it becomes a second archive.) The archive is never written inside one of its own items: for a whole drive, which has no folder around it, nothing starts and the window says so. If items are already waiting on the Compress tab, the new ones are added to them and nothing starts by itself. |
+| **Compress to an .excmp here** | The app analyses the items and starts at once with the profile it suggests. The archive is named after the first item and is written beside it (`Holiday` becomes `Holiday.excmp`; if that name is taken, `Holiday (2).excmp`). It is always a plain `.excmp`: a password, a split or another format set in Advanced is not used. Several selected items become one archive: Explorer hands them over one by one, so the app waits until no new item from that folder has arrived for about two and a half seconds, and then starts. Anything else is its own archive: items from another folder, or a second click later on. (If an item arrives later than that, it becomes a second archive.) The archive is never written inside one of its own items: for a whole drive, which has no folder around it, nothing starts, the item is dropped and the window says so. If an item is no longer there when its turn comes, the window says that too. If items are already waiting on the Compress tab, the new ones are added to them and nothing starts by itself. |
 
 **On an archive** (the two entries above, and these)
 
@@ -743,15 +743,39 @@ A compressed tar (`.tar.gz`, `.tgz`, `.tar.xz`, `.txz` and the like) is unpacked
 does it: extracting it gives the `.tar`, and extracting that gives the files.
 
 **How the two "start at once" extracts work.** The archive is first restored into a private folder
-beside it, named `~extracting-` and a few letters. You may see it while a large archive is being
-restored. Only when the restore is complete (and, for an `.excmp`, every file has passed its check) are
-the files put in place: moved into the archive's folder, or the private folder is given its real name.
-The move refuses to replace anything. So:
+beside it, named `~x-` and six letters or digits (for example `~x-3f9a2c`). You may see it while a large
+archive is being restored. Only when the restore is complete (and, for an `.excmp`, every file has
+passed its check) are the files put in place: moved into the archive's folder, or the restored folder
+is given its real name. The move refuses to replace anything. So:
 
-- the other files in the folder are never touched, changed or counted;
+- these two entries never replace a file, and the other files in the folder are never touched, changed
+  or counted;
 - if the restore fails or you cancel it, the private folder is removed and nothing is left among your
   files;
-- an archive with nothing in it leaves no empty folder.
+- an archive with nothing in it leaves no empty folder;
+- files from an archive you downloaded keep the "downloaded from the internet" mark Windows put on the
+  archive, whatever kind of archive it is.
+
+**When the files cannot be put in place.** Another program can have a freshly restored file open for a
+moment (a virus scanner, the search indexer, a preview pane). Windows then refuses to move it. The app
+tries again for a few seconds. If the file is still in use:
+
+- the restore is not thrown away. The files stay, complete, in the private folder (`~x-…\c`), the job
+  is shown as failed, and its message names that folder. Move them from there yourself;
+- if one item had already been moved beside the archive and could not be moved back, the result names
+  it and says where it is, and where the rest went.
+
+A private folder that a crash or a power cut left behind is removed the next time you extract an archive
+in that folder, once it is more than a day old. Only a folder with exactly that kind of name, holding the
+app's own marker file, is removed. A finished restore that could not be put in place is never removed.
+
+**The Restore button is different.** It restores into the folder shown under "Restore to" and replaces
+files of the same name there. You see that folder before you press it. The two entries above never do.
+
+**A password-protected `.excmp`.** The window asks for the password. If it is wrong, the job fails and
+you are asked again; the entry still means "here" or "a new folder". The Restore tab shows the archive
+meanwhile, with a folder named after the archive under "Restore to", in case you prefer to restore it
+from there.
 
 **What you see.** The entries that start at once show their work on the **Activity** tab: one row per
 archive, with its progress, and the result above the list when it ends. The row says "verify" for the
@@ -1201,7 +1225,8 @@ version added. `uninstall` removes all of it, old and new.
 For the last three, run `excmp shell install`.
 
 `repair` is what the installer runs on every update: it brings a menu that is
-already there up to date and adds nothing when there is none.
+already there up to date and adds nothing when there is none. A leftover file-type key alone does not
+count as a menu.
 See [9](#9-the-explorer-right-click-menu).
 
 ---

@@ -344,10 +344,16 @@ def repair(prefix: Sequence[str] | None = None, *, root: str = CLASSES_ROOT,
            check_exists: bool = True) -> list[str] | None:
     """Bring a menu that is ALREADY there up to date (the installer runs this on every update).
     ``None``, and nothing written, when this user has no menu of ours: an update must not add what
-    the person never asked for, or took away. ``.excmp`` is claimed only if it was ours before."""
+    the person never asked for, or took away. ``.excmp`` is claimed only if it was ours before.
+
+    "A menu of ours" is an ENTRY: some part of the cascading "ExtremeCompressor" entry, complete
+    with the values that make it one, or a flat verb of 0.1.5 and earlier. The file-type key
+    (``ExtremeCompressor.Archive``) alone is not a menu: left behind by a manual clean-up, it used
+    to make the next update write every key."""
     wr = _winreg()
     st = status(prefix, root=root)
-    if not st.found and not st.legacy:
+    entry = [key for key in st.found if key != PROGID and not key.startswith(PROGID + "\\")]
+    if not entry and not st.legacy:
         return None
     ours = _get_raw(wr.HKEY_CURRENT_USER, rf"{root}\{EXTENSION}") == (PROGID, wr.REG_SZ)
     return install(prefix, root=root, associate=ours, check_exists=check_exists)

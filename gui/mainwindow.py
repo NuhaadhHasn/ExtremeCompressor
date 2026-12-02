@@ -215,6 +215,8 @@ class MainWindow(QMainWindow):
         self._analysis_signals = AnalysisSignals(self)
         self._analysis_signals.ready.connect(self._on_analysis_ready)
         self._analysis_signals.failed.connect(self._on_analysis_failed)
+        self._analysis_signals.result.connect(self._on_analysis_result)
+        self._analysis_signals.failure.connect(self._on_analysis_failure)
         self._analysis_signals.progress.connect(self._on_analysis_progress)
         self._analysis_signals.note.connect(self._on_analysis_note)
         # Set by the banner's "Close anyway": the second closeEvent must not
@@ -238,8 +240,12 @@ class MainWindow(QMainWindow):
         self._quick_timer.setSingleShot(True)
         self._quick_timer.timeout.connect(self._maybe_start_quick)
         self._analyses_out = 0               # analysis workers started and not yet heard from
-        self._verb_mode: tuple[Path, str] | None = None
-        self._locked_waiting: list[tuple[str, Path]] = []
+        self._locked_waiting: list[tuple[str, Path, bool]] = []      # entry, archive, "asked before"
+        # Each analysis has a number. Only the newest one's result is used: with two out at once
+        # (an item, then the item and another) the OLDER can report last, and its summary and
+        # suggestion describe a list that is no longer the one waiting.
+        self._analysis_gen = 0
+        self._analysis_seen = 0
 
         self._taskbar: TaskbarProgress | None = None
         self._notifier = Notifier()
@@ -833,8 +839,9 @@ class MainWindow(QMainWindow):
         self._refresh_pending_view()
         self._refresh_actions()
         self._analysis_notes.clear()
+        self._analysis_gen += 1
         worker = AnalysisWorker(list(self._pending), self.presets.current_profile(),
-                                self.tools, self._analysis_signals)
+                                self.tools, self._analysis_signals, generation=self._analysis_gen)
         self._analyses_out += 1
         self._analysis_pool.start(worker)
 
@@ -897,12 +904,20 @@ class MainWindow(QMainWindow):
                             "carry the saved fingerprints a comparison checks against.")
                     % archive.name, tone="warn")
 
-    def _start_from_explorer(self, action: str, archive: Path) -> None:
+    def _start_from_explorer(self, action: str, archive: Path, again: bool = False) -> None:
         """Start "Extract here", "Extract to a new folder" or "Test archive": a queue job, now.
 
-        A password-protected archive of ours cannot start without its password, so it goes through
-        the Restore tab, which asks in the banner and starts the job when the answer arrives. One
-        question at a time: a second protected archive waits for the first one's answer.
+        A password-protected archive of ours cannot start without its password. The WINDOW asks
+        for it in the banner and queues the job itself, with the entry's own rule ("here" or "a new
+        folder", neither of which ever replaces a file). One question at a time: a second protected
+        archive waits for the first one's answer.
+
+        It used to go through the Restore tab's button, with the archive's own folder written into
+        the tab's destination field. One mistyped password later the rule was used up, the field
+        still named the person's folder, and the Restore button in front of them restored straight
+        over their files. So the tab is shown the archive with ITS OWN suggestion (a folder named
+        after the archive), which is all a Restore pressed there will ever use; and a wrong
+        password is simply asked for again, for the same entry (``again``).
         """
         from excmp.crypto import is_encrypted
 
@@ -920,29 +935,46 @@ class MainWindow(QMainWindow):
             self.tabs.setCurrentIndex(self._activity_index)
             return
         if self.banner.has_secret_field():
-            self._locked_waiting.append((action, archive))
+            self._locked_waiting.append((action, archive, again))
             return
         tab = self.extract_tab
-        tab.dest_edit.setText("")
+        tab.dest_edit.setText("")            # set_archive suggests one only for an empty field
         tab.set_archive(archive)
         self.tabs.setCurrentWidget(tab)
-        if mode:
-            tab.dest_edit.setText(str(archive.parent))
-            self._verb_mode = (archive, mode)
-            tab.request_extract()
-        else:
-            tab.request_verify()
+        self.banner.ask_secret(
+            (self.tr("That password did not open %s. Enter its password to continue.") if again
+             else self.tr("%s is password-protected. Enter its password to continue.")) % archive.name,
+            self.tr("Unlock"),
+            lambda password, a=action, f=archive: self._explorer_password_given(a, f, password))
+
+    def _explorer_password_given(self, action: str, archive: Path, password: str) -> None:
+        """Queue the entry's job with the password it was waiting for. Nothing is typed into the
+        Restore tab: the job knows its own rule, and keeps it however often it has to be asked."""
+        mode = {"extract-here": "here", "extract-to-folder": "folder"}.get(action, "")
+        if password and archive.is_file():
+            self.queue.temp_dir = self.effective_temp()
+            if mode:
+                job = self.queue.add_extract(archive, archive.parent, password, dest_mode=mode)
+            else:
+                job = self.queue.add_verify(archive, password)
+            job.explorer_action = action     # so a wrong password is asked for again, for THIS entry
+            self.tabs.setCurrentIndex(self._activity_index)
+        QTimer.singleShot(0, self._next_locked)
+
+    def _ask_again_after_a_wrong_password(self, job: Job) -> None:
+        archive = job.inputs[0]
+        if archive.is_file():
+            self._start_from_explorer(job.explorer_action, archive, again=True)
 
     def _next_locked(self) -> None:
         """Ask for the next waiting archive's password, once nothing else is being asked."""
         while self._locked_waiting and not self.banner.has_secret_field():
-            action, archive = self._locked_waiting.pop(0)
+            action, archive, again = self._locked_waiting.pop(0)
             if archive.is_file():
-                self._start_from_explorer(action, archive)
+                self._start_from_explorer(action, archive, again)
 
     def _password_question_closed(self) -> None:
         """The banner was closed without an answer: that archive is left alone, the next is asked."""
-        self._verb_mode = None
         QTimer.singleShot(0, self._next_locked)
 
     # -- "Compress to an .excmp here" ---------------------------------------------------------
@@ -1007,6 +1039,11 @@ class MainWindow(QMainWindow):
             request = self._quick_waiting.pop(0)
             alive = [p for p in request.paths if p.exists()]
             if not alive:
+                # A click that does nothing looks like a broken menu: say what became of it.
+                names = ", ".join(p.name or str(p) for p in request.paths[:3])
+                more = f" (+{len(request.paths) - 3})" if len(request.paths) > 3 else ""
+                self.banner.show_message(
+                    self.tr("Not compressed: %s%s is no longer there.") % (names, more), tone="warn")
                 continue
             if self._pending:                            # the person started choosing in the meantime
                 self._join_what_is_waiting(alive)
@@ -1018,7 +1055,8 @@ class MainWindow(QMainWindow):
         """Start the quick compression once BOTH are true: no new item has arrived for the quiet
         period, and every analysis that was started has reported (the last one describes all of
         the items). Called when the quiet period ends and when an analysis ends."""
-        if self._quick_start and not self._quick_timer.isActive() and self._analyses_out == 0:
+        if (self._quick_start and not self._quick_timer.isActive()
+                and self._analysis_seen == self._analysis_gen):
             self._quick_start = False
             self._start_quick_compression()
 
@@ -1052,11 +1090,14 @@ class MainWindow(QMainWindow):
             return
         out = self._quick_output_for(inputs)
         if out is None:
+            # The item is dropped, not left waiting: the next request would be mixed into it, and
+            # its own "Added to the items..." line would take the place of this one.
+            self.clear_pending()
             self.banner.show_message(
-                self.tr("Nothing was started: the archive would be written inside %s, which is one of "
-                        "the items. Choose another folder under Advanced, then press Compress.")
+                self.tr("Nothing was started: the archive for %s would have to be written inside it "
+                        "(a whole drive has no folder around it). Add it on the Compress tab and "
+                        "choose a folder for the archive under Advanced.")
                 % (inputs[0].name or str(inputs[0])), tone="warn")
-            self._refresh_actions()
             return
         profile = self.presets.current_profile()
         summary = self._summary
@@ -1145,8 +1186,22 @@ class MainWindow(QMainWindow):
         self.results.hide_panel()
         self.clear_pending()
 
-    def _on_analysis_ready(self, infos: object, summary: object) -> None:
+    def _on_analysis_result(self, generation: int, infos: object, summary: object) -> None:
+        """A worker reports. Only the analysis of the list as it is NOW counts."""
         self._analyses_out = max(0, self._analyses_out - 1)
+        if generation != self._analysis_gen:
+            return                           # an older analysis, late: it describes another list
+        self._analysis_seen = generation
+        self._on_analysis_ready(infos, summary)
+
+    def _on_analysis_failure(self, generation: int, message: str) -> None:
+        self._analyses_out = max(0, self._analyses_out - 1)
+        if generation != self._analysis_gen:
+            return
+        self._analysis_seen = generation
+        self._on_analysis_failed(message)
+
+    def _on_analysis_ready(self, infos: object, summary: object) -> None:
         if not isinstance(summary, AnalysisSummary):
             return
         self._infos = list(infos or [])
@@ -1203,7 +1258,6 @@ class MainWindow(QMainWindow):
         self.analysis_card.set_note("; ".join(self._analysis_notes[:3]))
 
     def _on_analysis_failed(self, message: str) -> None:
-        self._analyses_out = max(0, self._analyses_out - 1)
         self._quick_start = False            # nothing to start: the card says what went wrong
         self._quick_timer.stop()
         if self._quick_waiting:
@@ -1550,13 +1604,8 @@ class MainWindow(QMainWindow):
     def _start_extract(self, archive: object, dest: object) -> None:
         self.queue.temp_dir = self.effective_temp()
         tab = self.extract_tab
-        # An Explorer entry that had to wait for a password: it still means "here" or "a new
-        # folder", for that archive and the place it was given, and for nothing else.
-        wanted, self._verb_mode = self._verb_mode, None
-        mode = (wanted[1] if wanted is not None and wanted[0] == Path(archive)
-                and Path(dest) == Path(archive).parent else "")
         if tab.is_locked():                       # a password-protected .excmp: the job carries the password
-            self.queue.add_extract(Path(archive), Path(dest), tab.take_password(), dest_mode=mode)
+            self.queue.add_extract(Path(archive), Path(dest), tab.take_password())
         else:                                     # everything else keeps the original call
             self.queue.add_extract(Path(archive), Path(dest))
 
@@ -1829,6 +1878,10 @@ class MainWindow(QMainWindow):
         self.results.show_job(job)
         if job.kind is JobKind.EXTRACT:
             self.extract_tab.set_failed(message)
+        if job.password_refused and job.explorer_action:
+            # An Explorer entry, and the password was wrong: ask again for the same entry. The job
+            # that follows keeps its "never replaces" rule; the Restore tab was never given one.
+            QTimer.singleShot(0, lambda j=job: self._ask_again_after_a_wrong_password(j))
         if self._taskbar is not None:
             self._taskbar.set_state(TBPF_ERROR)
         self._refresh_actions()

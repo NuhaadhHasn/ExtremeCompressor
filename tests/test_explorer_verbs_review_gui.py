@@ -114,12 +114,17 @@ def test_the_same_folder_clicked_again_later_is_a_second_request_not_a_bigger_fi
 
 
 def test_items_from_one_folder_within_the_quiet_period_are_one_archive(qtbot, win, tmp_path):
+    """No clock in this test decides the outcome: the quiet period is a minute while the items
+    arrive (a stalled event loop cannot outlast it), and is then ended by hand."""
     a = _folder(tmp_path / "Alpha", "a")
     b = _folder(tmp_path / "Beta", "b")
-    win.quick_quiet_ms = 1500
+    win.quick_quiet_ms = 60_000
     _send(win, "compress-here", a)
     qtbot.wait(300)
+    assert win._quick_timer.isActive() and win.queue.jobs == []
     _send(win, "compress-here", b)
+    win.quick_quiet_ms = 100
+    win._quick_timer.start(0)                                # the quiet period ends now
     (job,) = _settled(win, qtbot, 1)
     assert job.inputs == [a, b] and job.out_path == tmp_path / "Alpha.excmp"
 
@@ -154,7 +159,7 @@ def test_a_folder_and_then_its_parent_never_write_an_archive_inside_its_own_inpu
 
 def test_an_item_with_no_folder_beside_it_is_not_started_and_the_window_says_why(qtbot, win, tmp_path):
     """A whole drive has nothing "beside" it: the archive would have to be written inside its own
-    input. Nothing starts; the items wait on the Compress tab and the banner says what to do."""
+    input. Nothing starts, the item is dropped, and the banner says so and what to do instead."""
     drive = Path(tmp_path.anchor)
     assert win._quick_output_for([drive]) is None
     assert win._quick_output_for([tmp_path / "a.txt"]) == tmp_path / "a.excmp"
@@ -165,8 +170,9 @@ def test_an_item_with_no_folder_beside_it_is_not_started_and_the_window_says_why
     with qtbot.waitSignal(win.analysisFinished, timeout=120_000):
         _send(win, "compress-here", item)
     qtbot.wait(200)
-    assert win.queue.jobs == [] and win._pending == [item]
+    assert win.queue.jobs == [] and win._pending == []       # dropped: nothing later is mixed into it
     assert "Nothing was started" in win.banner.text() and "inside" in win.banner.text()
+    assert "notes.txt" in win.banner.text()
     assert win.tabs.currentWidget() is win._scroll
 
 

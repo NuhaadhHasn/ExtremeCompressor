@@ -324,8 +324,9 @@ ledger, and the result says so.
 What it will not do: it writes only its own registry keys under
 `HKEY_CURRENT_USER\Software\Classes`, removes only what it wrote (a value or subkey you or
 another program added under one of its keys survives), and leaves a `.excmp` association that
-another program already owns alone. **Extract here** never replaces an existing file: if the
-archive's top-level name is already in the folder it restores to a fresh `name (2)` folder.
+another program already owns alone. **Extract here** and **Extract to a new folder** never replace an existing file: the
+restore is made in a private folder beside the archive and moved into place only when every name is free;
+otherwise it goes to a fresh folder named after the archive (`name`, `name (2)`).
 
 The legacy Tkinter prototype in `main.py` still runs but is superseded.
 

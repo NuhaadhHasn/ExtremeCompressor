@@ -204,10 +204,11 @@ def test_the_restore_runs_in_a_private_folder_beside_the_archive_and_takes_it_aw
         return real(opened, out_dir, *a, **k)
     monkeypatch.setattr(engine, "_extract_foreign", spy)
     result = engine.extract_beside(archive, mode, _ctx(tmp_path))
-    (stage,) = seen
-    assert stage.parent == archive.parent and stage.name.startswith("~extracting-")
-    assert stage != result.out_dir and not stage.exists()
-    assert not [p for p in archive.parent.iterdir() if p.name.startswith("~extracting-")]
+    (content,) = seen
+    stage = content.parent                                   # ~x-1a2b3c, with the restore made in its "c"
+    assert stage.parent == archive.parent and stage.name.startswith("~x-") and content.name == "c"
+    assert content != result.out_dir and not stage.exists()
+    assert not [p for p in archive.parent.iterdir() if p.name.startswith("~")]
 
 
 @needs_7z

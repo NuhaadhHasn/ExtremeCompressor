@@ -591,3 +591,49 @@ def test_the_uninstaller_still_removes_the_whole_menu():
     lines = [line for line in _iss().splitlines() if 'Parameters: "shell uninstall"' in line]
     assert lines == ['Filename: "{app}\\excmp.exe"; Parameters: "shell uninstall"; Flags: runhidden; '
                      'RunOnceId: "RemoveShellMenu"']
+
+
+# -- repair acts on a MENU, not on any stray key of ours (second review) ---------------------------
+
+def test_repair_does_not_add_the_menu_because_a_lone_file_type_key_is_there(root):
+    """Only ``ExtremeCompressor.Archive`` was left (a manual clean-up, or the association alone). That
+    one key counted as "a menu is installed", and the next update wrote all 250 keys."""
+    _put(root, "ExtremeCompressor.Archive", "", "ExtremeCompressor archive")
+    before = _tree(root)
+    assert S.status(PREFIX, root=root).found == ["ExtremeCompressor.Archive"]
+    assert S.repair(PREFIX, root=root, check_exists=False) is None
+    assert _tree(root) == before
+
+
+def test_repair_does_not_add_the_menu_because_the_association_alone_is_there(root):
+    S.install(PREFIX, root=root, check_exists=False)
+    S.uninstall(root=root)
+    for sub, value in (("ExtremeCompressor.Archive", "ExtremeCompressor archive"), (".excmp", "ExtremeCompressor.Archive"),
+                       (r"ExtremeCompressor.Archive\shell", "open"),
+                       (r"ExtremeCompressor.Archive\shell\open\command", S.command_line("extract", PREFIX))):
+        _put(root, sub, "", value)
+    before = _tree(root)
+    assert S.repair(PREFIX, root=root, check_exists=False) is None
+    assert _tree(root) == before
+
+
+def test_repair_does_not_add_the_menu_because_somebody_left_a_value_of_their_own_under_our_key(root):
+    S.install(PREFIX, root=root, check_exists=False)
+    _put(root, FILES, "Position", "Top")
+    S.uninstall(root=root)
+    before = _tree(root)
+    assert before                                            # their value, and the key that holds it, stayed
+    assert S.repair(PREFIX, root=root, check_exists=False) is None
+    assert _tree(root) == before
+
+
+@pytest.mark.parametrize("present", [FILES, FOLDERS, by_type(".zip") + r"\shell\10ExtractHere"])
+def test_repair_does_act_when_any_part_of_the_cascading_entry_is_there(root, present):
+    S.install(PREFIX, root=root, check_exists=False)
+    whole = _tree(root)
+    winreg = S._winreg()
+    for sub in (FILES, FOLDERS, *(by_type(ext) for ext in S.ARCHIVE_EXTENSIONS)):
+        if not present.startswith(sub):
+            S._delete_tree(winreg.HKEY_CURRENT_USER, rf"{root}\{sub}")
+    assert S.repair(PREFIX, root=root, check_exists=False)
+    assert _tree(root) == whole

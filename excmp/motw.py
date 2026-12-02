@@ -119,3 +119,4 @@ def propagate(archive: Path, out_dir: Path, only=None) -> int:
             continue          # no streams on this volume; not an error
         marked += 1
     return marked
+

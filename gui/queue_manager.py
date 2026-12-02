@@ -62,6 +62,8 @@ class WorkerSignals(QObject):
     log = Signal(str, str)                       # id, line
     done = Signal(str, object)                   # id, CompressResult|ExtractResult
     failed = Signal(str, str)                    # id, message
+    #: Sent just before ``failed`` when the reason is that the archive refused the password.
+    refused = Signal(str)                        # id
     cancelled = Signal(str)
 
 
@@ -71,6 +73,10 @@ class AnalysisSignals(QObject):
     ready = Signal(object, object)   # list[FileInfo], AnalysisSummary
     progress = Signal(int, int)      # files read, files found
     failed = Signal(str)
+    #: The same two, with the number of the analysis they belong to. A worker that was given a
+    #: number sends these instead, so a result that arrives late can be told from the current one.
+    result = Signal(int, object, object)
+    failure = Signal(int, str)
     # K3: one line per file the analysis could not read. A *note*, not a
     # failure - losing the estimate for a whole folder because one
     # spreadsheet is open is exactly what this replaced.
@@ -97,8 +103,10 @@ class AnalysisWorker(QRunnable):
     """
 
     def __init__(self, paths: list[Path], profile: Profile,
-                 tools: dict[str, ToolInfo | None], signals: AnalysisSignals) -> None:
+                 tools: dict[str, ToolInfo | None], signals: AnalysisSignals,
+                 generation: int | None = None) -> None:
         super().__init__()
+        self.generation = generation
         self.paths = list(paths)
         self.profile = profile
         self.tools = tools
@@ -142,10 +150,16 @@ class AnalysisWorker(QRunnable):
 
             the_plan = make_plan(infos, self.profile, self.tools)
             reference = make_plan(infos, strongest_profile(self.tools), self.tools)
-            self.signals.ready.emit(
-                infos, summarize(infos, the_plan, self.tools, reference))
+            summary = summarize(infos, the_plan, self.tools, reference)
+            if self.generation is None:
+                self.signals.ready.emit(infos, summary)
+            else:
+                self.signals.result.emit(self.generation, infos, summary)
         except Exception as exc:
-            self.signals.failed.emit(str(exc))
+            if self.generation is None:
+                self.signals.failed.emit(str(exc))
+            else:
+                self.signals.failure.emit(self.generation, str(exc))
 
 
 class ListingSignals(QObject):
@@ -483,6 +497,9 @@ class _EngineWorker(QRunnable):
             self._note("cancelled by user")
             self.signals.cancelled.emit(self.job_id)
         else:
+            from excmp.engine import EncryptedArchiveError
+            if isinstance(exc, EncryptedArchiveError) and getattr(self, "password", None):
+                self.signals.refused.emit(self.job_id)       # a password was given, and it was not it
             self.signals.failed.emit(self.job_id, str(exc))
 
 
@@ -797,6 +814,7 @@ class QueueManager(QObject):
         self._signals.log.connect(self._on_log)
         self._signals.done.connect(self._on_done)
         self._signals.failed.connect(self._on_failed)
+        self._signals.refused.connect(self._on_refused)
         self._signals.cancelled.connect(self._on_cancelled)
 
     # -- inspection --------------------------------------------------------
@@ -1083,6 +1101,11 @@ class QueueManager(QObject):
         self._retire(job, JobState.DONE)
         self.jobDone.emit(job_id, result)
         self._pump()
+
+    def _on_refused(self, job_id: str) -> None:
+        job = self._jobs.get(job_id)
+        if job is not None:
+            job.password_refused = True
 
     def _on_failed(self, job_id: str, message: str) -> None:
         job = self._jobs.get(job_id)

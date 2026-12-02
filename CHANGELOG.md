@@ -23,13 +23,22 @@ it.
   Other archive types keep their default program: the submenu is added beside it (`SystemFileAssociations`), and only `.excmp`
   is associated with the app, as before. Windows 11 shows the entry under "Show more options".
 - **"Extract here" and "Extract to a new folder" start at once and never replace anything.** Both restore into a private folder
-  beside the archive (`~extracting-…`) and only then put the files in place, with a move that refuses to replace. "Extract here"
+  beside the archive (`~x-…`) and only then put the files in place, with a move that refuses to replace. "Extract here"
   moves them into the archive's folder when every name that really landed is free there; otherwise, and for an archive whose
   entries are not plain paths or use a Windows device name (`aux`, `com1.txt`), everything goes to a new folder. A new folder is
   named after the archive and an existing one is never reused (`name (2)`). The other files in the folder are never marked,
   re-dated or counted; a restore that fails or is cancelled leaves nothing behind; an empty archive leaves no folder. The place
   is chosen when the job runs, so several archives selected together cannot pick the same folder. They queue, one row each on
   the Activity tab, and the result is said in the window.
+- **A finished restore is never thrown away.** If another program has a restored file open when the files are put in place, the
+  app tries again for a few seconds. After that the files stay, complete, in the private folder, and the job's message
+  names it. If an item that was already moved beside the archive cannot be moved back, the result names that item and both
+  places. A private folder left by a crash is removed by the next extract in that folder once it is a day old (only a folder
+  with that name and the app's marker file).
+- **A password-protected archive from the Explorer menu is asked for its password by the window**, and asked again after a wrong
+  one, for the same entry. The Restore tab shows the archive with a folder named after it, never the archive's own folder.
+- **Files unpacked from a downloaded archive that is not an `.excmp` carry its "downloaded from the internet" mark** (from the
+  Explorer entries, and from the Restore tab when the destination is new or empty). Their dates and read-only state are kept.
 - **"Test archive" works on other formats, and says what it is.** For an `.excmp` it is the full check against the SHA-256
   ledger. For anything else it is 7-Zip's own test (the archive's own checksums), reported as "7-Zip's test found no error", never
   as "verified": such an archive has no ledger. Before, the menu refused these archives.
@@ -38,8 +47,8 @@ it.
   one folder that arrive within 2.5 seconds of each other are one archive (Explorer hands a selection over item by item);
   another folder, or a later click, is its own archive. It ignores the one-off settings in Advanced, and it does not start by
   itself when items are already waiting on the Compress tab.
-- **`excmp shell repair`.** Brings a menu that is already there up to date and adds nothing when there is none. The installer
-  runs it on every update.
+- **`excmp shell repair`.** Brings a menu that is already there up to date and adds nothing when there is none (a leftover
+  file-type key alone is not a menu). The installer runs it on every update.
 
 ### Changed
 
@@ -68,6 +77,10 @@ it.
   internet" mark onto every file in the destination, which also changed their modification times, and it counted them against
   the archive's size limit, so a restore into a folder holding more than 64 MiB failed with "produced too much". Only the files
   that came out of the archive are marked and counted now.
+- **Files restored from a downloaded, password-protected `.excmp` keep the "downloaded from the internet" mark.** The restore
+  read the mark from its decrypted temporary copy, which has none.
+- **A late result from an older analysis no longer replaces the current one** when items are added while the first analysis
+  is still running.
 - **The notification after a check no longer says "Compression finished: saved 0 B (0%)".** It says "Archive check finished".
 - **A restored archive with no ledger is no longer summed up as "0 hash(es) verified byte-identical"** on the Restore tab. It
   says that the archive carries no saved fingerprints and nothing could be checked.

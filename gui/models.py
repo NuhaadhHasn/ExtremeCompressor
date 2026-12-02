@@ -106,6 +106,11 @@ class Job:
     temp_dir: Path | None = None
     #: A check of an archive that is not ours: 7-Zip's test, shown as "test" and never as "verify".
     foreign_test: bool = False
+    #: Which Explorer entry queued this job after asking for a password ("extract-here",
+    #: "extract-to-folder", "test"), and whether the archive then refused that password. Together
+    #: they mean: ask again, for the same entry.
+    explorer_action: str = ""
+    password_refused: bool = False
     result: object | None = None      # CompressResult | ExtractResult
     error: str = ""
     log: list[str] = field(default_factory=list)

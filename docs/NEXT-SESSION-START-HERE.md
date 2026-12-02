@@ -1,3 +1,65 @@
+# 🚦 START HERE — handoff (rewritten 2026-12-02: Explorer submenu built and reviewed but NOT merged; flat icon and research merged; older blocks below are history)
+
+> **State at the end of 2026-12-02. Released version is still 0.1.5 (nothing newer is published).**
+>
+> **Merged to `main` since 0.1.5 (not yet in a release):**
+> - **Flat app icon** (`packaging/draw_icon.py` draws `assets/app-icon-512.png`; `packaging/make_icon.py` builds `assets/app.ico`; two new tests in
+>   `tests/test_app_icon.py`). A solid blue tile, a white document pinched from both sides, one orange bolt. Looked at 16-64 px on light and dark.
+>   NOT yet checked in the installed app or in Explorer, and the guide/README pictures were not regenerated (run `tools/guide_shots.py` and
+>   `tools/shots.py` before the next release if the window icon shows in them).
+> - **Research note** `docs/research/25-archiver-gap-analysis-2026-12.md` (PeaZip, 7-Zip, WinRAR, Bandizip, UniExtract2 gap analysis; many
+>   facts are unverified and listed in the note). Its top recommendations after the menu: opt-in file associations; "Test" for foreign archives
+>   (the menu branch already does this); passwords on .7z/.zip output; Convert/Repair in the window; a filter box in "What's inside".
+>
+> **Branch `explorer-menu` (pushed to origin, NOT merged; local worktree `.claude/worktrees/agent-a8b37e79870b0d836`, locked).** One cascading
+> "ExtremeCompressor" entry in the per-user Explorer menu (HKCU, no administrator). On files and folders: "Compress…" and "Compress to an
+> .excmp here". On the 30 archive types 7-Zip opens (through `SystemFileAssociations`, so no other program's default is touched): "Extract here",
+> "Extract to a new folder", "Extract…", "Test archive", "Open as archive", and for `.excmp` also "Compare with a folder…". Five commits
+> (eda4000 to 37cf438). It went through THREE independent adversarial reviews; each found real defects that were fixed test-first.
+> Round 1: "Extract here" could overwrite via Windows device names (aux, com1…), touched bystander files' zone marks, failed with more than
+> 64 MiB of other files in the folder, quick compress merged unrelated requests, a zip containing `manifest.json` could not be tested.
+> Round 2: a wrong-password retry reopened an overwrite, a held handle destroyed a finished restore, a failed take-back split an archive and
+> said success, Mark of the Web was lost. Round 3: a kept restore was swept after a day, a failed stage lost its marker, the Restore tab said
+> "verified" under a foreign archive, password questions were lost. Round 3 found NO overwrite path and no SHA-256 weakening.
+> Design now: both extract entries restore into a private `~x-<hex>\c` folder beside the archive and move items in with a no-replace rename
+> (a taken name sends the whole archive to a new folder); a blocked rename keeps the complete restore and says where
+> (`RESTORE COMPLETE - read me.txt`); stale stage folders are swept after a day only with our marker; "Test archive" on a foreign archive says
+> "7-Zip's test found no error", never "verified"; the installer runs `shell install` on a first install only and `shell repair` on updates.
+>
+> **Not yet done on this branch (do these first next session):**
+> 1. **The full suite has NOT passed on it.** A full run died with `Fatal Python error: Aborted` at about 46% (inside pytest-qt's teardown
+>    `_process_events`, in the span of the new window tests). `tests/test_explorer_verbs_gui.py` passes ALONE (53 tests), so it is an
+>    interaction with an earlier test (a Qt object or timer left running). A verbose re-run was killed by the low-memory reaper at 35%, so the
+>    culprit is not yet named. Look at CI first (`gh run list --branch explorer-menu`: it runs the full suite on GitHub's machine), then find
+>    it by running the window test files in slices, or one verbose run on a quiet machine (about 12 min quiet; 80 min when memory is tight).
+>    The corpus guard was clean (233 files, 0 added, 0 removed, 0 modified).
+> 2. A **real Explorer click** by the owner: does Explorer show ONE entry (not two) on an archive (the same key name sits under `*` and under
+>    the type)? Does the menu vanish above 15 selected items (no `MultiSelectModel`)? The fake registry cannot show this. The installer was
+>    compiled with ISCC but never run, and `packaging/smoke_test.py` has not been run against a build with the new menu.
+> 3. Open points the reviewers left: finished jobs keep a password in memory (already so on main); the size guard is blind on a re-restore of
+>    the oldest archives (ledgers without a route); the Restore tab's listing-password question is not re-asked after a displaced banner;
+>    rar, iso, msi, vhd and arj were not run through the engine (only zip, 7z, tar, gz, tgz, bz2, tbz2, xz, txz, lzma, zst, tzst, wim, cab).
+> 4. After merge: version 0.1.6 with the usual verified release recipe (bump `excmp/__init__.py`, `installer.iss` twice, CHANGELOG; CI; build;
+>    a REAL in-app update test with the old window ready; uninstall; smoke test; reinstall `/TASKS=contextmenu`; sign; verify; `gh release
+>    create`; clean-machine workflow). Regenerate the screenshots and the guide. Delete the local `explorer-menu` and `worktree-agent-*`
+>    branches and the locked worktree only after the usual inventory (`git worktree list`, `git status`, unlink junctions first).
+>
+> **The owner's requests of 2026-12-01/02 and where each stands:**
+>
+> | Request | Status |
+> |---|---|
+> | Do the "5 ideas" | (1) Word-at-Extreme time estimate: NOT done (needs a quiet machine; recipe in `docs/benchmarks/2026-11-30-second-corpus-estimator-check.md`). (2) CLI `compare --restore-to`: NOT done. (3) Explorer "Compare with a folder…": built, in the `explorer-menu` branch. (4) Opt-in Recycle Bin of originals: NOT done (the owner said yes; it must be opt-in, default off, only after a verified archive and a clean compare, Recycle Bin and not a permanent delete; document that it relaxes "inputs never modified"). (5) Incremental update and scheduled backups: NOT started (design study first; it is a format change). |
+> | PeaZip-style cascading Explorer menu for all archive types | Built and reviewed 3 times; branch unmerged (above). |
+> | Research PeaZip, WinRAR, 7-Zip and others for features and UI ideas | Done: research note 25 on main. |
+> | Flat logo instead of 3D | Done and merged; not in a release; screenshots not regenerated. |
+> | Fill the SignPath form | Submitted by the owner on 2026-12-02 (Download URL left blank: that page must mention SignPath code signing; the Reputation text says honestly that the project is new and cites the winget PR). Wait for their reply; do not publish the signing-policy page before an approval. |
+> | winget | PR **#494013** (0.1.5) is the live one (the old #491011 was auto-closed by the bot when its files were swapped and cannot be reopened). Its CLA check passes, the Azure pipeline passed, and it waits for a volunteer moderator. Check it from time to time: `gh pr view 494013 --repo microsoft/winget-pkgs`. |
+> | Self-signed certificate | Answered: no trust benefit (still "unknown publisher"). |
+>
+> **Loose ends on this machine (Claude scratchpad, not the repo):** probe folders (`probe-*`, `run-*`, `review*`) left by the review agents; two
+> hold a file named like a Windows device (`COM¹`) that ordinary `rmtree` cannot delete (use the `\\?\` prefix). Tests wrote nothing to the real
+> registry keys; the owner's PC still has the 0.1.5 flat menu installed.
+
 # 🚦 START HERE — handoff (rewritten 2026-12-01: 0.1.5 released; restore-the-differences, doctor, regenerable screenshots; older blocks below are history)
 
 > **2026-12-01: v0.1.5 is PUBLISHED and installed** (https://github.com/NuhaadhHasn/ExtremeCompressor/releases/tag/v0.1.5; signature verified

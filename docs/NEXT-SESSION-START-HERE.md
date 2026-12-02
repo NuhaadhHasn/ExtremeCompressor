@@ -27,7 +27,9 @@
 > "7-Zip's test found no error", never "verified"; the installer runs `shell install` on a first install only and `shell repair` on updates.
 >
 > **Not yet done on this branch (do these first next session):**
-> 1. **The full suite has NOT passed on it.** A full run died with `Fatal Python error: Aborted` at about 46% (inside pytest-qt's teardown
+> 1. **The full suite has NOT passed LOCALLY on it.** (CI on the branch PASSED: run 46836196832, 3,328 passed, 109 skipped, 1 xfailed, 14 min, no abort;
+>    the skips are the tests that need the real tools and the owner's real files, so CI is not a substitute for the local run. That CI passed with no abort
+>    makes memory pressure on the owner's PC the likelier cause, but that is unproven.) A full local run died with `Fatal Python error: Aborted` at about 46% (inside pytest-qt's teardown
 >    `_process_events`, in the span of the new window tests). `tests/test_explorer_verbs_gui.py` passes ALONE (53 tests), so it is an
 >    interaction with an earlier test (a Qt object or timer left running). A verbose re-run was killed by the low-memory reaper at 35%, so the
 >    culprit is not yet named. Look at CI first (`gh run list --branch explorer-menu`: it runs the full suite on GitHub's machine), then find
@@ -43,6 +45,18 @@
 >    a REAL in-app update test with the old window ready; uninstall; smoke test; reinstall `/TASKS=contextmenu`; sign; verify; `gh release
 >    create`; clean-machine workflow). Regenerate the screenshots and the guide. Delete the local `explorer-menu` and `worktree-agent-*`
 >    branches and the locked worktree only after the usual inventory (`git worktree list`, `git status`, unlink junctions first).
+>
+> **Plan agreed with the owner on 2026-12-02 (two sessions, in this order):**
+> - **Session A, "finish and release the menu":** on a quiet PC (other apps closed) run the corpus guard + full suite on `explorer-menu`; if the
+>   Qt abort repeats, slice the window test files to name the culprit and fix it; the owner does the one real right-click check (one entry or two on
+>   an archive; behaviour above 15 selected files); merge (`--no-ff`), regenerate screenshots, release 0.1.6 (new flat icon + Explorer submenu) with the full
+>   verified recipe, then check winget #494013 and add the 0.1.6 manifest only after #494013 merges.
+> - **Session B, "the five ideas" (owner agenda, one branch and one merge per item, in this order):** (1) the Word-at-Extreme time estimate (quiet
+>   machine; recipe in the benchmark note); (2) `excmp compare ARCHIVE FOLDER --restore-to DIR`; (3) the Explorer "Compare with a folder…" verb is ALREADY in
+>   `explorer-menu`, so only check it once more after release; (4) the opt-in Recycle Bin of originals (default off; only after a verified archive and a
+>   clean compare; Recycle Bin, never a permanent delete; the guide and CLAUDE.md note must say it relaxes "inputs never modified"); (5) a design study for
+>   incremental update and scheduled backups BEFORE any code (a format change). Then, from research note 25: opt-in file associations, passwords on .7z/.zip
+>   output, Convert/Repair in the window, a filter box in "What's inside".
 >
 > **The owner's requests of 2026-12-01/02 and where each stands:**
 >

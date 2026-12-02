@@ -493,13 +493,19 @@ class _EngineWorker(QRunnable):
         self.signals.done.emit(self.job_id, result)
 
     def _fail(self, exc: BaseException) -> None:
-        if self.ctx.cancel.is_set():
+        from excmp.engine import EncryptedArchiveError, RestoreNotPlacedError
+        if isinstance(exc, RestoreNotPlacedError):
+            # The restore is complete and sitting in its private folder. That has to be SAID, also
+            # when Cancel was pressed while the files were being put in place: "cancelled by
+            # user" would leave a finished restore on the disk that nobody was ever told about.
+            self.signals.failed.emit(self.job_id, str(exc))
+        elif self.ctx.cancel.is_set():
             self._note("cancelled by user")
             self.signals.cancelled.emit(self.job_id)
         else:
-            from excmp.engine import EncryptedArchiveError
-            if isinstance(exc, EncryptedArchiveError) and getattr(self, "password", None):
-                self.signals.refused.emit(self.job_id)       # a password was given, and it was not it
+            if isinstance(exc, EncryptedArchiveError):
+                # The archive wants a password, or another one than it was given.
+                self.signals.refused.emit(self.job_id)
             self.signals.failed.emit(self.job_id, str(exc))
 
 

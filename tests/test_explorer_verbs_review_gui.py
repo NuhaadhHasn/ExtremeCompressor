@@ -13,6 +13,7 @@ The queue is paused in most of these, so no job runs and nothing is written outs
 
 from __future__ import annotations
 
+import threading
 import time
 import zipfile
 from pathlib import Path
@@ -65,6 +66,18 @@ def _slow_analysis(monkeypatch, seconds):
     monkeypatch.setattr(QM, "analyze_file", slow)
 
 
+def _held_analysis(monkeypatch) -> threading.Event:
+    """Every analysis waits until the test sets the returned event. For tests whose point is "the
+    analysis is still running when ...": a sleep makes that a race against the event loop."""
+    real, gate = QM.analyze_file, threading.Event()
+
+    def held(file, root):
+        gate.wait(120)
+        return real(file, root)
+    monkeypatch.setattr(QM, "analyze_file", held)
+    return gate
+
+
 def _folder(path: Path, text="x") -> Path:
     path.mkdir(parents=True)
     (path / "f.txt").write_text(text * 2000)
@@ -85,14 +98,15 @@ def _settled(win, qtbot, n):
 def test_two_unrelated_quick_compressions_stay_two_archives_however_long_the_analysis(qtbot, win, tmp_path, monkeypatch):
     """Folder A is slow to analyse. Well after the quiet period, and in ANOTHER folder, B is clicked.
     It used to join A: one ``Alpha.excmp`` holding both, written beside Alpha."""
-    _slow_analysis(monkeypatch, 1.5)
+    gate = _held_analysis(monkeypatch)
     a = _folder(tmp_path / "work" / "Alpha", "a")
     b = _folder(tmp_path / "elsewhere" / "deep" / "Beta", "b")
-    win.quick_quiet_ms = 300
+    win.quick_quiet_ms = 100
     _send(win, "compress-here", a)
-    qtbot.wait(700)                                          # the quiet period is over; A is still being analysed
-    assert win.queue.jobs == []
+    qtbot.waitUntil(lambda: not win._quick_timer.isActive(), timeout=30_000)   # the quiet period is over,
+    assert win.queue.jobs == [] and win._quick_start                           # and A is still being analysed
     _send(win, "compress-here", b)
+    gate.set()
     first, second = _settled(win, qtbot, 2)
     assert (first.inputs, first.out_path) == ([a], a.parent / "Alpha.excmp")
     assert (second.inputs, second.out_path) == ([b], b.parent / "Beta.excmp")
@@ -101,13 +115,15 @@ def test_two_unrelated_quick_compressions_stay_two_archives_however_long_the_ana
 
 def test_the_same_folder_clicked_again_later_is_a_second_request_not_a_bigger_first_one(qtbot, win, tmp_path, monkeypatch):
     """Same parent, but long after the quiet period: a new click, so its own archive."""
-    _slow_analysis(monkeypatch, 1.2)
+    gate = _held_analysis(monkeypatch)
     a = _folder(tmp_path / "Alpha", "a")
     b = _folder(tmp_path / "Beta", "b")
-    win.quick_quiet_ms = 250
+    win.quick_quiet_ms = 100
     _send(win, "compress-here", a)
-    qtbot.wait(700)
+    qtbot.waitUntil(lambda: not win._quick_timer.isActive(), timeout=30_000)
+    assert win.queue.jobs == [] and win._quick_start
     _send(win, "compress-here", b)
+    gate.set()
     first, second = _settled(win, qtbot, 2)
     assert (first.inputs, second.inputs) == ([a], [b])
     assert (first.out_path.name, second.out_path.name) == ("Alpha.excmp", "Beta.excmp")

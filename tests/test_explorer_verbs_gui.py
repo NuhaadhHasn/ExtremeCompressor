@@ -236,8 +236,20 @@ def test_a_foreign_archive_is_restored_and_said_to_be_unchecked(qtbot, win, tmp_
     assert win.results.hero.text() == "Restored 2 files"
     assert "no SHA-256 ledger" in win.results.subline.text()
     assert "byte-identical" not in win.results.subline.text()
-    assert "nothing could be checked" in win.extract_tab.status.text()
-    assert "verified" not in win.extract_tab.status.text()
+
+
+@needs_7z
+def test_a_foreign_archive_restored_from_the_restore_tab_is_said_to_be_unchecked_there(qtbot, win, tmp_path):
+    """The tab's own line, for a restore started from the tab (an Explorer entry's job is not its business)."""
+    archive = _zip(tmp_path / "dl" / "bundle.zip", {"a.txt": "one", "sub/b.txt": "two"})
+    tab = win.extract_tab
+    tab.set_archive(archive)
+    tab.dest_edit.setText(str(tmp_path / "out"))
+    tab.start_button.click()
+    (job,) = _settle(win, qtbot, 1)
+    assert job.state is JobState.DONE, job.error
+    assert "nothing could be checked" in tab.status.text()
+    assert "verified" not in tab.status.text()
 
 
 def test_testing_our_archive_is_the_checked_verify_and_says_so(qtbot, win, tmp_path):
@@ -528,7 +540,9 @@ def test_items_that_arrive_a_moment_apart_still_become_one_archive(qtbot, win, t
     a, b, c = (tmp_path / n for n in ("alpha.txt", "beta.txt", "gamma.txt"))
     for item in (a, b, c):
         item.write_text(item.name * 800)
-    win.quick_quiet_ms = 3000                                # long: a loaded machine must not turn this into luck
+    # No clock decides this test: the quiet period is a minute while the items arrive (no stalled
+    # event loop outlasts it), and it is ended by hand once they are all in.
+    win.quick_quiet_ms = 60_000
     win.queue.pause()
     with qtbot.waitSignal(win.analysisFinished, timeout=120_000):
         _send(win, "compress-here", a)                       # analysed at once: nothing must start yet
@@ -536,9 +550,11 @@ def test_items_that_arrive_a_moment_apart_still_become_one_archive(qtbot, win, t
     _send(win, "compress-here", b)
     qtbot.wait(300)
     _send(win, "compress-here", c)
-    assert win.queue.jobs == []
-    qtbot.waitUntil(lambda: len(win.queue.jobs) == 1, timeout=120_000)
-    qtbot.wait(3300)                                         # ... and no second archive follows
+    assert win.queue.jobs == [] and win._quick_timer.isActive()
+    win.quick_quiet_ms = 0
+    win._quick_timer.start(0)                                # the quiet period ends now
+    qtbot.waitUntil(lambda: len(win.queue.jobs) == 1 and win._analyses_out == 0, timeout=120_000)
+    qtbot.wait(300)                                          # ... and no second archive follows
     (job,) = win.queue.jobs
     assert job.inputs == [a, b, c] and job.out_path == tmp_path / "alpha.excmp"
     assert job.summary is not None and job.summary.total_bytes == sum(p.stat().st_size for p in (a, b, c))

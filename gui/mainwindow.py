@@ -241,6 +241,8 @@ class MainWindow(QMainWindow):
         self._quick_timer.timeout.connect(self._maybe_start_quick)
         self._analyses_out = 0               # analysis workers started and not yet heard from
         self._locked_waiting: list[tuple[str, Path, bool]] = []      # entry, archive, "asked before"
+        self._asking: tuple[str, Path, bool] | None = None           # the Explorer question on the banner
+        self._quick_joining = False          # add_paths is being called BY a quick request
         # Each analysis has a number. Only the newest one's result is used: with two out at once
         # (an item, then the item and another) the OLDER can report last, and its summary and
         # suggestion describe a list that is no longer the one waiting.
@@ -794,6 +796,8 @@ class MainWindow(QMainWindow):
         self.extract_tab.extractSelectedRequested.connect(
             self._start_selected_extract)
         self.banner.dismissed.connect(self._password_question_closed)
+        self.banner.displaced.connect(self._question_displaced)
+        self.banner.hidden.connect(lambda: QTimer.singleShot(0, self._next_locked))
 
         # (Ctrl+O belongs to the "Add files…" action above. A second QShortcut for the standard Open key made
         # the key ambiguous, and Qt fires neither of two claimants: tests/test_shortcuts_unique.py.)
@@ -823,10 +827,19 @@ class MainWindow(QMainWindow):
         """Append dropped/picked paths and (re)run the analysis."""
         # A drop or a pick joins what "Compress to an .excmp here" was about to start: the person is
         # now choosing, so nothing starts by itself. (`_quick_compress` sets the flag again after.)
+        called_off = ([p.name or str(p) for p in self._pending]
+                      if self._quick_start and not self._quick_joining else [])
         self._quick_start = False
         self._quick_timer.stop()
         if self._quick_waiting:
             QTimer.singleShot(0, self._next_quick)       # a no-op when `_quick_show` is the caller
+        if called_off:
+            # Right, and it used to be silent: the person asked for an archive "here, now" and got
+            # a list waiting on the Compress tab with no word about why.
+            names = ", ".join(called_off[:3]) + (f" (+{len(called_off) - 3})" if len(called_off) > 3 else "")
+            self.banner.show_message(
+                self.tr("The quick compression of %s was not started, because more items were added "
+                        "to the list. Press Compress when you are ready.") % names, tone="info")
         known = {str(p).lower() for p in self._pending}
         for path in paths:
             if str(path).lower() not in known:
@@ -904,7 +917,7 @@ class MainWindow(QMainWindow):
                             "carry the saved fingerprints a comparison checks against.")
                     % archive.name, tone="warn")
 
-    def _start_from_explorer(self, action: str, archive: Path, again: bool = False) -> None:
+    def _start_from_explorer(self, action: str, archive: Path) -> None:
         """Start "Extract here", "Extract to a new folder" or "Test archive": a queue job, now.
 
         A password-protected archive of ours cannot start without its password. The WINDOW asks
@@ -917,7 +930,10 @@ class MainWindow(QMainWindow):
         still named the person's folder, and the Restore button in front of them restored straight
         over their files. So the tab is shown the archive with ITS OWN suggestion (a folder named
         after the archive), which is all a Restore pressed there will ever use; and a wrong
-        password is simply asked for again, for the same entry (``again``).
+        password is simply asked for again, for the same entry.
+
+        Somebody else's protected archive (a zip, 7z or rar with a password) is only known to be
+        one when 7-Zip refuses it: that job fails, and the same question follows the failure.
         """
         from excmp.crypto import is_encrypted
 
@@ -926,14 +942,18 @@ class MainWindow(QMainWindow):
             locked = is_encrypted(archive)
         except OSError:
             locked = False                   # unreadable: the job will say why, in the queue
-        if not locked:
-            self.queue.temp_dir = self.effective_temp()
-            if mode:
-                self.queue.add_extract(archive, archive.parent, dest_mode=mode)
-            else:
-                self.queue.add_verify(archive)
-            self.tabs.setCurrentIndex(self._activity_index)
+        if locked:
+            self._ask_explorer_password(action, archive)
             return
+        self.queue.temp_dir = self.effective_temp()
+        if mode:
+            job = self.queue.add_extract(archive, archive.parent, dest_mode=mode)
+        else:
+            job = self.queue.add_verify(archive)
+        job.explorer_action = action         # if it turns out to need a password, ask for THIS entry
+        self.tabs.setCurrentIndex(self._activity_index)
+
+    def _ask_explorer_password(self, action: str, archive: Path, again: bool = False) -> None:
         if self.banner.has_secret_field():
             self._locked_waiting.append((action, archive, again))
             return
@@ -946,10 +966,12 @@ class MainWindow(QMainWindow):
              else self.tr("%s is password-protected. Enter its password to continue.")) % archive.name,
             self.tr("Unlock"),
             lambda password, a=action, f=archive: self._explorer_password_given(a, f, password))
+        self._asking = (action, archive, again)
 
     def _explorer_password_given(self, action: str, archive: Path, password: str) -> None:
         """Queue the entry's job with the password it was waiting for. Nothing is typed into the
         Restore tab: the job knows its own rule, and keeps it however often it has to be asked."""
+        self._asking = None
         mode = {"extract-here": "here", "extract-to-folder": "folder"}.get(action, "")
         if password and archive.is_file():
             self.queue.temp_dir = self.effective_temp()
@@ -959,22 +981,48 @@ class MainWindow(QMainWindow):
                 job = self.queue.add_verify(archive, password)
             job.explorer_action = action     # so a wrong password is asked for again, for THIS entry
             self.tabs.setCurrentIndex(self._activity_index)
+        elif not password:
+            # An answer with nothing in it is "no". Said, because a click that ends in nothing
+            # looks like a broken menu.
+            self.banner.show_message(
+                self.tr("No password was entered, so %s was left alone.") % archive.name, tone="warn")
         QTimer.singleShot(0, self._next_locked)
 
-    def _ask_again_after_a_wrong_password(self, job: Job) -> None:
+    def _ask_again_after_a_refusal(self, job: Job) -> None:
         archive = job.inputs[0]
         if archive.is_file():
-            self._start_from_explorer(job.explorer_action, archive, again=True)
+            self._ask_explorer_password(job.explorer_action, archive, again=bool(job.password))
+
+    def _question_displaced(self) -> None:
+        """A question was pushed off the banner (by "A job is still running…", by another question,
+        by code that tidied the strip). It goes back to the FRONT of the line, to be asked again
+        as soon as the banner is free. It is never dropped: only the person's own X does that."""
+        asking, self._asking = self._asking, None
+        tab = self.extract_tab
+        if asking is not None:
+            self._locked_waiting.insert(0, asking)
+        elif tab._pending is not None and tab._pending_for is not None:
+            self._locked_waiting.insert(0, ("tab", tab._pending_for, False))
 
     def _next_locked(self) -> None:
-        """Ask for the next waiting archive's password, once nothing else is being asked."""
-        while self._locked_waiting and not self.banner.has_secret_field():
+        """Ask the next waiting question, once the banner is not holding a question or a choice."""
+        while self._locked_waiting:
+            banner = self.banner
+            if banner.has_secret_field() or (not banner.isHidden() and banner.action_labels()):
+                return
             action, archive, again = self._locked_waiting.pop(0)
-            if archive.is_file():
-                self._start_from_explorer(action, archive, again)
+            if not archive.is_file():
+                continue
+            if action == "tab":              # the Restore tab's own question, if it is still wanted
+                tab = self.extract_tab
+                if tab._pending is not None and tab._pending_for == archive:
+                    self._ask_archive_password(archive)
+                continue
+            self._ask_explorer_password(action, archive, again)
 
     def _password_question_closed(self) -> None:
-        """The banner was closed without an answer: that archive is left alone, the next is asked."""
+        """The person closed the question with the X: that archive is left alone, the next is asked."""
+        self._asking = None
         QTimer.singleShot(0, self._next_locked)
 
     # -- "Compress to an .excmp here" ---------------------------------------------------------
@@ -1021,7 +1069,11 @@ class MainWindow(QMainWindow):
         """Put a request on the Compress tab (or add to the one that is there): visible and analysed
         at once, started when the quiet period ends."""
         self.tabs.setCurrentWidget(self._scroll)
-        self.add_paths(group)
+        self._quick_joining = True
+        try:
+            self.add_paths(group)
+        finally:
+            self._quick_joining = False
         self._quick_start = True
         self._quick_parent = parent
         self._quick_timer.start(self.quick_quiet_ms if quiet_ms is None else quiet_ms)
@@ -1843,9 +1895,20 @@ class MainWindow(QMainWindow):
         self._ensure_taskbar()
         if self._taskbar is not None:
             self._taskbar.set_progress(pct)
-        if job.kind is JobKind.EXTRACT:
+        if self._is_the_restore_tabs_job(job):
             self.extract_tab.set_running(pct, job.eta_s)
         self._refresh_actions()
+
+    def _is_the_restore_tabs_job(self, job: Job) -> bool:
+        """Is this a restore the person started FROM the Restore tab, of the archive the tab shows?
+
+        Only then is the tab's progress bar and result line about it. An Explorer entry's job is
+        about another archive, or another place, than the tab shows: its result once appeared as
+        "2 hash(es) verified byte-identical" under somebody else's zip that had no ledger at all.
+        """
+        if job.kind is not JobKind.EXTRACT or job.dest_mode or job.explorer_action or not job.inputs:
+            return False
+        return Path(self.extract_tab.archive_edit.text().strip('" ')) == job.inputs[0]
 
     def _on_job_done(self, job_id: str, result: object) -> None:
         job = self.queue.job(job_id)
@@ -1859,9 +1922,10 @@ class MainWindow(QMainWindow):
         # finish visible from anywhere is the status strip and the tab count,
         # both refreshed below.
         if job.kind is JobKind.EXTRACT:
-            self.extract_tab.set_finished(getattr(result, "files_restored", 0),
-                                          getattr(result, "verified", 0),
-                                          getattr(result, "ledger_backed", True))
+            if self._is_the_restore_tabs_job(job):
+                self.extract_tab.set_finished(getattr(result, "files_restored", 0),
+                                              getattr(result, "verified", 0),
+                                              getattr(result, "ledger_backed", True))
             # Off by default (I1): opening Explorer unasked steals focus from
             # whatever the user moved on to during a long restore.
             if self.settings_tab.open_after_extract.isChecked():
@@ -1876,12 +1940,13 @@ class MainWindow(QMainWindow):
             return
         self.queue_table.update_state(job)
         self.results.show_job(job)
-        if job.kind is JobKind.EXTRACT:
+        if self._is_the_restore_tabs_job(job):
             self.extract_tab.set_failed(message)
         if job.password_refused and job.explorer_action:
-            # An Explorer entry, and the password was wrong: ask again for the same entry. The job
-            # that follows keeps its "never replaces" rule; the Restore tab was never given one.
-            QTimer.singleShot(0, lambda j=job: self._ask_again_after_a_wrong_password(j))
+            # An Explorer entry, and the archive wants a password (or another one): ask, for the same
+            # entry. The job that follows keeps its "never replaces" rule; the Restore tab was never
+            # given one.
+            QTimer.singleShot(0, lambda j=job: self._ask_again_after_a_refusal(j))
         if self._taskbar is not None:
             self._taskbar.set_state(TBPF_ERROR)
         self._refresh_actions()

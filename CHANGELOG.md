@@ -32,11 +32,16 @@ it.
   the Activity tab, and the result is said in the window.
 - **A finished restore is never thrown away.** If another program has a restored file open when the files are put in place, the
   app tries again for a few seconds. After that the files stay, complete, in the private folder, and the job's message
-  names it. If an item that was already moved beside the archive cannot be moved back, the result names that item and both
-  places. A private folder left by a crash is removed by the next extract in that folder once it is a day old (only a folder
-  with that name and the app's marker file).
+  names it, also when Cancel was pressed meanwhile. A note, `RESTORE COMPLETE - read me.txt`, is put in that folder, and the app
+  never deletes a folder holding it. If an item that was already moved beside the archive cannot be moved back, the result
+  names that item and both places. A private folder left by a crash is removed by the next extract in that folder once it is
+  a day old: only a folder with that name, the app's marker file word for word, no "RESTORE COMPLETE" note and no restore
+  running in it. An archive that itself contains a folder of that name is never unpacked straight into a shared folder.
 - **A password-protected archive from the Explorer menu is asked for its password by the window**, and asked again after a wrong
-  one, for the same entry. The Restore tab shows the archive with a folder named after it, never the archive's own folder.
+  one, for the same entry. A protected zip, 7z or rar is asked about after 7-Zip refuses it. An empty answer is said, not
+  swallowed. A question is no longer lost when another message appears: a plain line is shown in front of it, and after a
+  message with buttons of its own ("A job is still running…") it comes back. The Restore tab shows the archive with a folder
+  named after it, never the archive's own folder.
 - **Files unpacked from a downloaded archive that is not an `.excmp` carry its "downloaded from the internet" mark** (from the
   Explorer entries, and from the Restore tab when the destination is new or empty). Their dates and read-only state are kept.
 - **"Test archive" works on other formats, and says what it is.** For an `.excmp` it is the full check against the SHA-256
@@ -46,9 +51,10 @@ it.
   item, never over an existing file or a name a queued job is about to write, and never inside one of its own items. Items from
   one folder that arrive within 2.5 seconds of each other are one archive (Explorer hands a selection over item by item);
   another folder, or a later click, is its own archive. It ignores the one-off settings in Advanced, and it does not start by
-  itself when items are already waiting on the Compress tab.
-- **`excmp shell repair`.** Brings a menu that is already there up to date and adds nothing when there is none (a leftover
-  file-type key alone is not a menu). The installer runs it on every update.
+  itself when items are already waiting on the Compress tab. When it is called off by something added to the list, the
+  window says so.
+- **`excmp shell repair`.** Brings a menu that is already there up to date and adds nothing when there is none (what 0.1.5 left
+  under the file type alone is not a menu: only its "Compress with ExtremeCompressor" entry or the submenu is). The installer runs it on every update.
 
 ### Changed
 
@@ -76,7 +82,11 @@ it.
 - **A restore into a folder that already holds files leaves those files alone.** It copied the archive's "downloaded from the
   internet" mark onto every file in the destination, which also changed their modification times, and it counted them against
   the archive's size limit, so a restore into a folder holding more than 64 MiB failed with "produced too much". Only the files
-  that came out of the archive are marked and counted now.
+  that came out of the archive are marked and counted now, also on a second restore over the same files.
+- **The Restore tab's progress and result line are only about a restore started on that tab.** A job from elsewhere wrote its
+  result under whatever archive the tab showed: "verified byte-identical" could appear under an archive that has no ledger.
+- **"Compare with a folder…" compares the archive that was shown when the folder was asked for.** If another archive arrives on
+  the tab while the folder picker is open, nothing is compared and the tab says so.
 - **Files restored from a downloaded, password-protected `.excmp` keep the "downloaded from the internet" mark.** The restore
   read the mark from its decrypted temporary copy, which has none.
 - **A late result from an older analysis no longer replaces the current one** when items are added while the first analysis

@@ -135,7 +135,8 @@ def test_a_file_held_open_by_another_program_does_not_cost_the_finished_restore(
     assert sorted(p.name for p in dl.iterdir()) == sorted(["bundle.zip", "mine.txt", stage.name])
     assert (dl / "mine.txt").read_text() == "mine"
     assert _names(kept) == ["a.txt", "sub", "sub/b.txt"]      # still whole after the other program let go
-    assert not [p for p in stage.iterdir() if p.is_file()]    # no marker: nothing will ever sweep a kept restore
+    # In place of the marker: a note that says what this folder is, and that stops every sweep.
+    assert sorted(p.name for p in stage.iterdir()) == sorted(["c", engine._STAGE_KEPT])
 
 
 @needs_7z
@@ -355,7 +356,7 @@ def _old_stage(parent: Path, name: str, age_s: float, marker: bool = True) -> Pa
     (stage / "c" / "half" / "file.bin").write_bytes(b"x" * 100)
     if marker:
         mark = stage / engine._STAGE_MARKER
-        mark.write_text("left by a restore that was killed")
+        mark.write_text(engine._marker_text("killed.zip"), encoding="utf-8")
         then = time.time() - age_s
         os.utime(mark, (then, then))
     return stage
@@ -388,7 +389,8 @@ def test_a_private_folder_that_is_in_use_is_never_swept_however_old(tmp_path):
     with open(live / engine._STAGE_MARKER, "r"):
         engine._sweep_stale_stages(dl)
         assert (live / "c" / "half" / "file.bin").is_file()
-    assert (live / engine._STAGE_MARKER).is_file()            # and its marker was put back as it was
+    assert (live / engine._STAGE_MARKER).is_file()            # refused, so never moved (the put-back when the
+    # probe SUCCEEDS and the removal then meets a file in use is in test_explorer_verbs_review3.py)
     engine._sweep_stale_stages(dl)
     assert not live.exists()
 

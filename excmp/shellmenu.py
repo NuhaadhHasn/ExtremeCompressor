@@ -301,8 +301,11 @@ def _other_types_with_our_menu(hive, root: str) -> list[str]:
     """File types that carry our submenu and are not in :data:`ARCHIVE_EXTENSIONS`: a version whose
     list was longer wrote them, and they are ours to take away."""
     known = {e.lower() for e in ARCHIVE_EXTENSIONS}
+    # "Ours" is a key of our name that carries OUR caption. Another program's key that merely has
+    # the same name, under a type we never listed, keeps every value and verb it has.
     return [ext for ext in _subkeys(hive, rf"{root}\{BY_TYPE}")
-            if ext.lower() not in known and _key_exists(hive, rf"{root}\{BY_TYPE}\{ext}\shell\{MENU}")]
+            if ext.lower() not in known
+            and _get(hive, rf"{root}\{BY_TYPE}\{ext}\shell\{MENU}", "MUIVerb") == MENU_LABEL]
 
 
 def install(prefix: Sequence[str] | None = None, *, root: str = CLASSES_ROOT,
@@ -347,16 +350,30 @@ def repair(prefix: Sequence[str] | None = None, *, root: str = CLASSES_ROOT,
     the person never asked for, or took away. ``.excmp`` is claimed only if it was ours before.
 
     "A menu of ours" is an ENTRY: some part of the cascading "ExtremeCompressor" entry, complete
-    with the values that make it one, or a flat verb of 0.1.5 and earlier. The file-type key
-    (``ExtremeCompressor.Archive``) alone is not a menu: left behind by a manual clean-up, it used
-    to make the next update write every key."""
+    with the values that make it one, or the flat "Compress with ExtremeCompressor" verb of 0.1.5
+    still running our command. The file type (``ExtremeCompressor.Archive``), with or without the
+    verbs 0.1.5 hung under it, is not a menu: left behind by a manual clean-up, it used to make
+    the next update write every key."""
     wr = _winreg()
     st = status(prefix, root=root)
     entry = [key for key in st.found if key != PROGID and not key.startswith(PROGID + "\\")]
-    if not entry and not st.legacy:
+    if not entry and not _an_old_compress_verb_is_ours(wr.HKEY_CURRENT_USER, root):
         return None
     ours = _get_raw(wr.HKEY_CURRENT_USER, rf"{root}\{EXTENSION}") == (PROGID, wr.REG_SZ)
     return install(prefix, root=root, associate=ours, check_exists=check_exists)
+
+
+def _an_old_compress_verb_is_ours(hive, root: str) -> bool:
+    """Is the flat "Compress with ExtremeCompressor" verb of 0.1.5 there, and does it still run OUR
+    command (``"<program>" compress "%1"``)? That verb IS the old menu. What 0.1.5 hung under the
+    file type ("Extract here", "Verify archive") is not: a person who deleted the Compress verbs by
+    hand has removed the menu, and an update must not write it back onto every file."""
+    for key, _values in _LEGACY:
+        if key.endswith(r"\ExtremeCompressor.Compress"):
+            command = _get(hive, rf"{root}\{key}\command")
+            if command and command.startswith('"') and command.endswith(' compress "%1"'):
+                return True
+    return False
 
 
 def uninstall(*, root: str = CLASSES_ROOT) -> list[str]:

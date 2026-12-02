@@ -104,6 +104,31 @@ _STAGE_FLOOR_BYTES = 64 << 20
 _PRECOMP_INFLATION = 5
 
 
+def _bystander_bytes(out_dir: Path, ledger: dict[str, dict]) -> int:
+    """Bytes already in ``out_dir`` that the stage about to write into it will NOT be writing.
+
+    Not simply "everything that is there": on a second restore into the same folder, what is there
+    is the first restore's own files, the stage writes them again, and subtracting them left the
+    size guard measuring zero. So the files at this archive's own pipeline paths are counted as its
+    output even when they exist beforehand. (Stored files are written later and by other code: an
+    older copy of one is somebody's bytes as far as this stage goes.)
+    """
+    total = _tree_size(out_dir)
+    if not total:
+        return 0
+    own = 0
+    for name, meta in ledger.items():
+        if meta.get("route") != "pipeline":
+            continue
+        try:
+            info = os.stat(out_dir / name)
+        except (OSError, ValueError):
+            continue
+        if _stat.S_ISREG(info.st_mode):
+            own += info.st_size
+    return max(0, total - own)
+
+
 def _tree_size(path: Path) -> int:
     """Bytes in ``path``: a file's size, or the sum over every regular file
     under a directory.
@@ -1973,7 +1998,7 @@ def folder_name_for(archive: Path) -> str:
         return text.strip(" .")[:200].rstrip(" .")
 
     cleaned = usable(base)
-    if cleaned != base or not cleaned or cleaned.split(".")[0].strip().upper() in _DEVICE_NAMES:
+    if cleaned != base or not cleaned or _is_device_name(cleaned):
         cleaned = ("extracted " + usable(name)).rstrip(" .")
     return cleaned
 
@@ -2000,6 +2025,58 @@ def _pause(seconds: float) -> None:
 class RestoreNotPlacedError(ContainerError):
     """The restore is complete, and it is still in its private folder: the files could not be
     given their place. The message says where they are. Nothing was deleted."""
+
+
+#: A top-level name in an ARCHIVE that looks like a private folder (in any letter case: Windows does
+#: not tell them apart). Such an archive is never unpacked straight into a shared folder, where
+#: its ``~x-abcdef`` would sit beside the person's files looking like ours.
+_STAGE_SHAPED = re.compile(r"^~x-[0-9a-f]{6}$", re.IGNORECASE)
+#: Written into a private folder whose restore is COMPLETE and could not be put in place. A folder
+#: holding this file is never removed by anything here, whatever else is in it.
+_STAGE_KEPT = "RESTORE COMPLETE - read me.txt"
+_MARKER_FORMAT = re.compile(
+    r"\AExtremeCompressor is restoring [^\n]{1,400} in this folder\.\n"
+    r"If the restore has ended and this folder is still here, it is safe to delete\.\n\Z")
+
+
+def _marker_text(archive_name: str) -> str:
+    return (f"ExtremeCompressor is restoring {archive_name} in this folder.\n"
+            f"If the restore has ended and this folder is still here, it is safe to delete.\n")
+
+
+def _is_our_marker(path: Path) -> bool:
+    """Is this file, word for word, a marker we write? Anything else in a folder with our kind of
+    name is somebody's own file, and the folder is not ours to remove."""
+    try:
+        with open(path, "r", encoding="utf-8") as fh:
+            text = fh.read(2048)
+    except (OSError, UnicodeDecodeError):
+        return False
+    return _MARKER_FORMAT.match(text) is not None
+
+
+def _remove_stage_tree(root: Path) -> bool:
+    """Remove a private folder that holds nothing worth keeping. True when it is gone.
+
+    In this order: the content first, the marker LAST and only once the content is gone. A file
+    another program has open cannot be deleted; what is left then still has its marker, so it is
+    still recognisably ours and the next sweep tries again. (Deleting everything that could be
+    deleted took the marker with it, and the remainder looked like a kept restore for ever.)
+    """
+    content = root / _STAGE_CONTENT
+    rmtree_force(content)
+    if os.path.lexists(content):
+        return False
+    for name in (_STAGE_MARKER, _STAGE_MARKER + ".probe"):
+        try:
+            (root / name).unlink()
+        except OSError:
+            pass
+    try:
+        root.rmdir()                                     # only ever an empty folder
+    except OSError:
+        pass
+    return not os.path.lexists(root)
 
 
 class _Stage:
@@ -2030,31 +2107,53 @@ class _Stage:
         for delay in (0.0, *_RENAME_RETRY_DELAYS):
             if delay:
                 _pause(delay)
-            rmtree_force(self.root)
-            if not os.path.lexists(self.root):
+            if _remove_stage_tree(self.root):
                 return
 
     def finish(self) -> None:
         """Everything in ``content`` has been put in place: take the empty shell away."""
         self._release()
-        for leftover in (self.root / _STAGE_MARKER,):
-            try:
-                leftover.unlink()
-            except OSError:
-                pass
+        try:
+            (self.root / _STAGE_MARKER).unlink()
+        except OSError:
+            pass
         for folder in (self.content, self.root):
             try:
                 folder.rmdir()                           # only ever an empty folder: never rmtree here
             except OSError:
                 pass
 
-    def keep(self) -> None:
-        """A finished restore stays here. Take the marker away, so nothing ever sweeps it."""
+    def keep(self, archive_name: str, checked: bool) -> None:
+        """A finished restore stays here. Say so IN the folder, first: that note is what stops every
+        sweep, on any later day, whether or not the marker can be taken away now (the program
+        that blocked the move may be holding the marker open too)."""
         self._release()
+        try:
+            with open(self.root / _STAGE_KEPT, "w", encoding="utf-8") as note:
+                note.write(
+                    f'ExtremeCompressor restored {archive_name} into the folder "{_STAGE_CONTENT}" next to '
+                    f"this note. The restore is complete"
+                    + (", and every file passed its check.\n" if checked else ".\n")
+                    + "\nIt could not move the files to their place, because another program was using "
+                      "one of them.\n"
+                      f'Move the files out of "{_STAGE_CONTENT}" to where you want them. After that you '
+                      "can delete this folder.\n"
+                      "\nExtremeCompressor will never delete this folder or anything in it.\n")
+        except OSError:
+            pass
         try:
             (self.root / _STAGE_MARKER).unlink()
         except OSError:
-            pass
+            if not os.path.lexists(self.root / _STAGE_KEPT):
+                # No note (no room for it?) and the marker cannot be taken away (somebody is
+                # reading it). One thing is left: make the marker stop BEING one. A marker the
+                # sweep accepts is ours word for word; this one will say something else.
+                try:
+                    with open(self.root / _STAGE_MARKER, "w", encoding="utf-8") as marker:
+                        marker.write(f"The restore of {archive_name} in this folder is complete. "
+                                     f"ExtremeCompressor will never delete it.")
+                except OSError:
+                    pass
 
 
 def _claim_private_folder(archive: Path) -> _Stage:
@@ -2073,8 +2172,7 @@ def _claim_private_folder(archive: Path) -> _Stage:
                 f"Use Extract… and choose another place") from exc
         try:
             marker = open(root / _STAGE_MARKER, "w", encoding="utf-8")
-            marker.write(f"ExtremeCompressor is restoring {archive.name} in this folder.\n"
-                         f"If the restore has ended and this folder is still here, it is safe to delete.\n")
+            marker.write(_marker_text(archive.name))
             marker.flush()
             (root / _STAGE_CONTENT).mkdir()
         except OSError as exc:
@@ -2089,10 +2187,17 @@ def _claim_private_folder(archive: Path) -> _Stage:
 def _sweep_stale_stages(parent: Path) -> None:
     """Remove private folders a killed restore left in ``parent`` more than a day ago.
 
-    Only what is clearly ours: a FOLDER with exactly a private folder's name, holding our marker
-    file, whose marker is older than a day and is not held open by a restore that is still running.
-    A finished restore that could not be put in place has no marker (:meth:`_Stage.keep`) and is
-    never touched. Nothing else in the folder is looked at. Never raises.
+    Only what is clearly ours, and clearly not worth keeping. All of these must hold:
+
+    * a FOLDER with exactly a private folder's name;
+    * with NO "restore complete" note in it (:meth:`_Stage.keep`): a finished restore is the
+      person's, for ever, even if its marker is still there;
+    * holding a marker file that is word for word the one we write (an archive can bring a folder
+      with our kind of name; it is not ours);
+    * whose marker is older than a day;
+    * and is not held open by a restore that is still running.
+
+    Nothing else in the folder is looked at. Never raises.
     """
     try:
         entries = list(os.scandir(parent))
@@ -2102,23 +2207,24 @@ def _sweep_stale_stages(parent: Path) -> None:
     for entry in entries:
         if not _STAGE_NAME.match(entry.name):
             continue
-        marker = Path(entry.path) / _STAGE_MARKER
-        probe = marker.with_name(marker.name + ".old")
+        root = Path(entry.path)
+        marker = root / _STAGE_MARKER
+        probe = marker.with_name(marker.name + ".probe")
         try:
             if not entry.is_dir(follow_symlinks=False):
+                continue
+            if os.path.lexists(root / _STAGE_KEPT):
                 continue
             info = os.stat(marker, follow_symlinks=False)
             if not _stat.S_ISREG(info.st_mode) or now - info.st_mtime < _STAGE_MAX_AGE_S:
                 continue
+            if not _is_our_marker(marker):
+                continue
             os.rename(marker, probe)                     # refused while a restore holds it open
+            os.rename(probe, marker)                     # ... and straight back: it goes LAST
         except OSError:
             continue
-        rmtree_force(Path(entry.path))
-        if os.path.lexists(entry.path):                  # could not all go: still ours, for next time
-            try:
-                os.rename(probe, marker)
-            except OSError:
-                pass
+        _remove_stage_tree(root)
 
 
 def _rename_no_replace(src: Path, dst: Path) -> None:
@@ -2204,7 +2310,7 @@ def _put_in_place(stage: _Stage, archive: Path, mode: str, result: ExtractResult
         result.out_dir = parent
         return result
     stranded: list[str] = []
-    if mode == "here":
+    if mode == "here" and not any(_STAGE_SHAPED.match(top.name) for top in content.iterdir()):
         placed, stranded = _move_in_without_replacing(content, parent)
         if placed:
             stage.finish()
@@ -2221,7 +2327,7 @@ def _put_in_place(stage: _Stage, archive: Path, mode: str, result: ExtractResult
     try:
         result.out_dir = _settle_as_new_folder(content, archive)
     except OSError as exc:
-        stage.keep()
+        stage.keep(archive.name, result.ledger_backed)
         checked = " and every file passed its check" if result.ledger_backed else ""
         beside = lying_beside()
         raise RestoreNotPlacedError(
@@ -2255,6 +2361,8 @@ def _plain_top_names(names) -> set[str] | None:
                     or _is_device_name(part)):
                 return None
         tops.add(parts[0])
+    if any(_STAGE_SHAPED.match(top) for top in tops):
+        return None                                   # it would sit beside the person's files looking like ours
     return tops or None
 
 
@@ -2912,7 +3020,7 @@ def _extract(archive: Path, out_dir: Path, ctx: StageContext,
                 # The last stage writes into the destination itself. What was there before it ran
                 # is the person's, not this archive's output: counted, it made a restore into a
                 # folder holding more than the budget (64 MiB of anything) fail as "produced too much".
-                already = _tree_size(out_dir) if is_last else 0
+                already = _bystander_bytes(out_dir, manifest.inputs) if is_last else 0
                 current = stage.extract(current, dst, ctx)
                 if (sid == "dedup" and consumed_path.is_file()
                         and job_dir in consumed_path.parents):

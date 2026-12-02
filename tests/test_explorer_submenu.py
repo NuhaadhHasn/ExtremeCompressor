@@ -637,3 +637,56 @@ def test_repair_does_act_when_any_part_of_the_cascading_entry_is_there(root, pre
             S._delete_tree(winreg.HKEY_CURRENT_USER, rf"{root}\{sub}")
     assert S.repair(PREFIX, root=root, check_exists=False)
     assert _tree(root) == whole
+
+
+# -- repair, third review: the file-type tree of 0.1.5 alone is not a menu either ------------------
+
+def test_repair_does_not_add_the_menu_from_the_old_file_type_tree_alone(root):
+    """0.1.5 was installed, and the person deleted its two "Compress with ExtremeCompressor" verbs by
+    hand. What is left (the file type, with "Extract here" and "Verify archive" under it) made the next
+    update write the whole submenu onto every file."""
+    _install_the_old_flat_menu(root)
+    winreg = S._winreg()
+    for sub in (r"*\shell\ExtremeCompressor.Compress", r"Directory\shell\ExtremeCompressor.Compress"):
+        S._delete_tree(winreg.HKEY_CURRENT_USER, rf"{root}\{sub}")
+    before = _tree(root)
+    assert S.status(PREFIX, root=root).legacy                 # Settings still offers the repair, by a click
+    assert S.repair(PREFIX, root=root, check_exists=False) is None
+    assert _tree(root) == before
+
+
+@pytest.mark.parametrize("where", [r"*\shell", r"Directory\shell"])
+def test_repair_acts_on_one_old_compress_verb_that_is_really_ours(root, where):
+    S.install(PREFIX, root=root, check_exists=False)
+    fresh = _tree(root)
+    S.uninstall(root=root)
+    _put(root, rf"{where}\ExtremeCompressor.Compress", "MUIVerb", "Compress with ExtremeCompressor")
+    _put(root, rf"{where}\ExtremeCompressor.Compress\command", "", S.command_line("compress", OLD_PREFIX))
+    assert S.repair(PREFIX, root=root, check_exists=False)
+    assert not _exists(root, rf"{where}\ExtremeCompressor.Compress")
+    fresh.pop(r"\.excmp", None)                               # the association was not ours before: not claimed
+    assert _tree(root) == fresh
+
+
+@pytest.mark.parametrize("command", [None, "", r'"C:\other\tool.exe" "%1"', r'"C:\x\ExtremeCompressor.exe" extract "%1"'])
+def test_repair_does_not_act_on_a_key_with_our_old_name_and_not_our_command(root, command):
+    """A lone key, or a verb somebody pointed at another program: not a menu of ours."""
+    _put(root, r"*\shell\ExtremeCompressor.Compress", "MUIVerb", "Compress with ExtremeCompressor")
+    if command is not None:
+        _put(root, r"*\shell\ExtremeCompressor.Compress\command", "", command)
+    before = _tree(root)
+    assert S.repair(PREFIX, root=root, check_exists=False) is None
+    assert _tree(root) == before
+
+
+def test_another_programs_key_of_our_name_under_an_unknown_type_is_left_alone(root):
+    """A key called ExtremeCompressor under a type we never listed, with values of its own, was taken for
+    a type an earlier version of ours had listed: install and uninstall removed its caption and its verb."""
+    _put(root, by_type(".foo"), "MUIVerb", "mine")
+    _put(root, by_type(".foo"), "Custom", "x")
+    _put(root, by_type(".foo") + r"\shell\10ExtractHere\command", "", "their command")
+    theirs = {k: v for k, v in _tree(root).items()}
+    S.install(PREFIX, root=root, check_exists=False)
+    assert {k: v for k, v in _tree(root).items() if ".foo" in k} == {k: v for k, v in theirs.items() if ".foo" in k}
+    S.uninstall(root=root)
+    assert _tree(root) == theirs

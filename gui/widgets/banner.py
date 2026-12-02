@@ -35,6 +35,12 @@ class Banner(QFrame):
     """One-line notice with optional actions. Hidden costs zero height."""
 
     dismissed = Signal()
+    #: A question that was waiting for its answer was pushed out: by a message that brings buttons
+    #: of its own, by another question, or by code that hid the strip. Whoever asked it must ask
+    #: again, or it is lost without a word. (The person closing it with the X is ``dismissed``.)
+    displaced = Signal()
+    #: The strip is free again, for whatever reason.
+    hidden = Signal()
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -42,6 +48,7 @@ class Banner(QFrame):
         self.setProperty("tone", "info")
         self._buttons: list[QPushButton] = []
         self._on_secret: Callable[[str], None] | None = None
+        self._question = ""                     # the text of the question that is waiting, if any
 
         row = QHBoxLayout(self)
         row.setContentsMargins(GUTTER, GAP_INTRA, GUTTER, GAP_INTRA)
@@ -89,7 +96,28 @@ class Banner(QFrame):
                      actions: Sequence[tuple[str, Callable[[], None]]] = (),
                      closable: bool = True) -> None:
         """Replace whatever the strip was saying. ``actions`` are
-        ``(verb label, callback)`` — "Close anyway", never "OK"."""
+        ``(verb label, callback)`` — "Close anyway", never "OK".
+
+        Unless a QUESTION is waiting for its answer. A line with no buttons of its own is then
+        shown in front of the question, which keeps its field, its button and its callback: it
+        used to take the question's text and leave a password box under "Not found: gone.zip".
+        A message that brings buttons cannot share the strip; it pushes the question out, and
+        ``displaced`` tells whoever asked.
+        """
+        pushed_out = False
+        if self._on_secret is not None:
+            if not actions:
+                self._text.setText(f"{text}  {self._question}")
+                self.setAccessibleName(f"{_SPOKEN.get(tone, 'Note')}. {text} {self._question}")
+                self.setVisible(True)
+                return
+            self._forget_secret()
+            pushed_out = True
+        self._show(text, tone, actions, closable)
+        if pushed_out:
+            self.displaced.emit()
+
+    def _show(self, text: str, tone: str, actions, closable: bool) -> None:
         from ..theme import repolish
 
         self._clear_actions()
@@ -127,9 +155,15 @@ class Banner(QFrame):
         - :meth:`_submit_secret` reads the field, clears it, and hands the
         string to ``on_submit``, so the only copy is the caller's and it can
         be dropped when the archive changes.
+
+        A line that is on show (no buttons, no question) stays in front of the question: it was
+        put there to be read. A question that is still waiting is pushed out (``displaced``).
         """
-        self.show_message(text, tone=tone,
-                          actions=[(label, self._submit_secret)])
+        pushed_out = self._on_secret is not None
+        said = "" if (pushed_out or self.isHidden() or self._buttons) else self._text.text()
+        self._forget_secret()
+        self._question = text
+        self._show(f"{said}  {text}" if said else text, tone, [(label, self._submit_secret)], True)
         self._on_secret = on_submit
         self._secret.clear()
         self._secret.setVisible(True)
@@ -138,6 +172,8 @@ class Banner(QFrame):
         self._secret.setFocus(Qt.FocusReason.OtherFocusReason)
         self._secret.setAccessibleName(self.tr("Archive password"))
         self._secret.setPlaceholderText(self.tr("Password"))
+        if pushed_out:
+            self.displaced.emit()
 
     def has_secret_field(self) -> bool:
         """Are we currently asking for a secret?
@@ -161,8 +197,15 @@ class Banner(QFrame):
         self._submit_secret()
 
     def hide_banner(self) -> None:
+        """Take the strip away. If a question was still waiting, that is ``displaced``: code hid
+        it, the person did not decline it."""
+        pushed_out = self._on_secret is not None
         self._forget_secret()
+        self._clear_actions()
         self.setVisible(False)
+        if pushed_out:
+            self.displaced.emit()
+        self.hidden.emit()
 
     def text(self) -> str:
         return self._text.text()
@@ -207,7 +250,12 @@ class Banner(QFrame):
         self._secret.clear()
         self._secret.setVisible(False)
         self._on_secret = None
+        self._question = ""
 
     def _on_dismiss(self) -> None:
-        self.hide_banner()
+        """The person pressed the X. A question that was waiting is declined, not displaced."""
+        self._forget_secret()
+        self._clear_actions()
+        self.setVisible(False)
         self.dismissed.emit()
+        self.hidden.emit()

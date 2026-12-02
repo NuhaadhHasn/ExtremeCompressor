@@ -722,7 +722,7 @@ Right-click a file, a folder or an archive and point at **ExtremeCompressor**. A
 | Entry | What happens |
 |---|---|
 | **Compress…** | The app opens on the Compress tab with the items added and analysed, and a profile suggested. You choose and press Compress. Select many items and right-click once: they all arrive in one window. |
-| **Compress to an .excmp here** | The app analyses the items and starts at once with the profile it suggests. The archive is named after the first item and is written beside it (`Holiday` becomes `Holiday.excmp`; if that name is taken, `Holiday (2).excmp`). It is always a plain `.excmp`: a password, a split or another format set in Advanced is not used. Several selected items become one archive: Explorer hands them over one by one, so the app waits until no new item from that folder has arrived for about two and a half seconds, and then starts. Anything else is its own archive: items from another folder, or a second click later on. (If an item arrives later than that, it becomes a second archive.) The archive is never written inside one of its own items: for a whole drive, which has no folder around it, nothing starts, the item is dropped and the window says so. If an item is no longer there when its turn comes, the window says that too. If items are already waiting on the Compress tab, the new ones are added to them and nothing starts by itself. |
+| **Compress to an .excmp here** | The app analyses the items and starts at once with the profile it suggests. The archive is named after the first item and is written beside it (`Holiday` becomes `Holiday.excmp`; if that name is taken, `Holiday (2).excmp`). It is always a plain `.excmp`: a password, a split or another format set in Advanced is not used. Several selected items become one archive: Explorer hands them over one by one, so the app waits until no new item from that folder has arrived for about two and a half seconds, and then starts. Anything else is its own archive: items from another folder, or a second click later on. (If an item arrives later than that, it becomes a second archive.) The archive is never written inside one of its own items: for a whole drive, which has no folder around it, nothing starts, the item is dropped and the window says so. If an item is no longer there when its turn comes, the window says that too. If items are already waiting on the Compress tab, the new ones are added to them and nothing starts by itself. The same happens if you add something else to the list before it has started: the window then says that the quick compression was not started. |
 
 **On an archive** (the two entries above, and these)
 
@@ -761,21 +761,36 @@ moment (a virus scanner, the search indexer, a preview pane). Windows then refus
 tries again for a few seconds. If the file is still in use:
 
 - the restore is not thrown away. The files stay, complete, in the private folder (`~x-…\c`), the job
-  is shown as failed, and its message names that folder. Move them from there yourself;
+  is shown as failed, and its message names that folder. Move them from there yourself. This is so
+  even if you pressed Cancel while the app was still trying to put the files in place;
+- a note named `RESTORE COMPLETE - read me.txt` is put in that folder. It says what the folder is. The
+  app never deletes a folder that holds this note, or anything in it;
 - if one item had already been moved beside the archive and could not be moved back, the result names
   it and says where it is, and where the rest went.
 
 A private folder that a crash or a power cut left behind is removed the next time you extract an archive
-in that folder, once it is more than a day old. Only a folder with exactly that kind of name, holding the
-app's own marker file, is removed. A finished restore that could not be put in place is never removed.
+in that folder, once it is more than a day old. Only a folder with exactly that kind of name is removed,
+and only if it holds the app's own marker file, word for word, and no "RESTORE COMPLETE" note, and no
+restore is running in it. If a file in it is in use, the rest is removed and the folder is tried again
+the next time.
+
+An archive can itself contain a folder with that kind of name. Such an archive is never unpacked straight
+into the archive's folder by "Extract here": it goes into a new folder named after the archive.
 
 **The Restore button is different.** It restores into the folder shown under "Restore to" and replaces
 files of the same name there. You see that folder before you press it. The two entries above never do.
 
-**A password-protected `.excmp`.** The window asks for the password. If it is wrong, the job fails and
-you are asked again; the entry still means "here" or "a new folder". The Restore tab shows the archive
-meanwhile, with a folder named after the archive under "Restore to", in case you prefer to restore it
-from there.
+**A password-protected archive.** For an `.excmp` the window asks for the password before it starts. A
+protected zip, 7z or rar is only known to be protected when 7-Zip refuses it: the first try is shown as
+failed, and then the window asks. If a password is wrong, the job fails and you are asked again; the
+entry still means "here", "a new folder" or "test". If you answer with nothing, the window says that
+the archive was left alone; if you close the question, it is left alone. The question is not lost when another message
+appears: a plain line is shown in front of it, and after a message with its own buttons the question
+comes back. The Restore tab shows the archive meanwhile, with a folder named after the archive under
+"Restore to", in case you prefer to restore it from there.
+
+**The Restore tab's own line.** The progress bar and the result line on the Restore tab are only about a
+restore you started on that tab. A job from the Explorer menu is reported on the Activity tab.
 
 **What you see.** The entries that start at once show their work on the **Activity** tab: one row per
 archive, with its progress, and the result above the list when it ends. The row says "verify" for the

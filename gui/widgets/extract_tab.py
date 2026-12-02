@@ -781,9 +781,19 @@ class ExtractTab(QWidget):
             return
         start = (str(self._compare_folder) if self._compare_folder else
                  self.dest_edit.text().strip('" ') or str(Path.home()))
+        # The archive the folder is being chosen FOR. The picker runs its own event loop, and an
+        # Explorer entry can put another archive on this tab while it is open; the folder was then
+        # compared with that other archive, which nobody chose it for.
+        asked_for = self.archive_edit.text()
         name = QFileDialog.getExistingDirectory(self, self.tr("Folder to compare with the archive"), start)
-        if name:
-            self.start_compare(Path(name))
+        if not name:
+            return
+        if self.archive_edit.text() != asked_for:
+            self.status.setText(self.tr(
+                "The archive changed while you were choosing the folder, so nothing was compared "
+                "with %s. Press “Compare with a folder…” again.") % (Path(asked_for.strip('" ')).name))
+            return
+        self.start_compare(Path(name))
 
     def start_compare(self, folder: Path, layout: str = "auto") -> bool:
         """Compare ``folder`` with the chosen archive, off this thread. False when there is nothing to start."""
